@@ -72,9 +72,8 @@ export default defineConfig({
       output: {
         manualChunks: (id) => {
           if (id.includes('node_modules')) {
-            if (id.includes('react')) return 'vendor-react';
-            if (id.includes('radix-ui')) return 'vendor-ui';
-            if (id.includes('trpc')) return 'vendor-trpc';
+            // These dependencies import each other. Separate React/UI chunks can
+            // execute before React is initialized and leave the whole app blank.
             return 'vendor';
           }
         }
