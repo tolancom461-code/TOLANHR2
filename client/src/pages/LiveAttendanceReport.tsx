@@ -26,6 +26,17 @@ function ShiftRate({ rate }: { rate: ShiftDailyRate }) {
   </span>;
 }
 
+function GroupAttendanceTotal({ rate, presentCount }: { rate: ShiftDailyRate | null; presentCount: number }) {
+  return <span className="shrink-0 text-right">
+    <span className="block text-xs text-muted-foreground">إجمالي مبلغ الحضور</span>
+    <span className="mt-1 block text-sm font-semibold tabular-nums">
+      {rate?.status === 'amount'
+        ? <><bdi>{rateFormat.format(Math.round(Number(rate.amount) * 100) * presentCount / 100)}</bdi> ريال</>
+        : rate ? rateLabels[rate.status] : rateLabels.unrecorded}
+    </span>
+  </span>;
+}
+
 function todayInRiyadh() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 }
@@ -144,11 +155,15 @@ export default function LiveAttendanceReport() {
           const workers = presentOnly ? group.workers.filter(worker => worker.present) : group.workers;
           const key = String(group.id ?? 'ungrouped');
           return <Collapsible key={key} open={expanded.includes(key)} onOpenChange={open => setExpanded(previous => open ? [...previous, key] : previous.filter(item => item !== key))} className="rounded-xl border bg-card px-4">
-            <CollapsibleTrigger asChild><button type="button" data-live-group-trigger className="group flex w-full items-center justify-between gap-3 rounded-lg py-4 text-right outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              <span className="flex min-w-0 flex-1 items-center gap-3"><UsersRound className="size-5 shrink-0 text-muted-foreground" />
+            <CollapsibleTrigger asChild><button type="button" data-live-group-trigger className="group flex w-full flex-wrap items-center justify-between gap-3 rounded-lg py-4 text-right outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <span className="flex min-w-0 flex-1 basis-40 items-center gap-3"><UsersRound className="size-5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0"><span className="break-words text-base font-semibold">{group.name} <span className={group.presentCount ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'}>({group.presentCount})</span></span>
                   <span className="mt-1 block text-xs font-normal text-muted-foreground">من {group.workers.length} عامل</span></span>
-              </span>{group.shiftRate && <ShiftRate rate={group.shiftRate} />}<ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
+              </span><ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180 sm:order-last" />
+              <span className="flex w-full flex-wrap items-start gap-x-6 gap-y-3 sm:w-auto">
+                {group.shiftRate && <ShiftRate rate={group.shiftRate} />}
+                <GroupAttendanceTotal rate={group.shiftRate} presentCount={group.presentCount} />
+              </span>
             </button></CollapsibleTrigger>
             <CollapsibleContent data-live-group-content><div className="grid gap-3 border-t py-4 md:grid-cols-2">
               {workers.map(worker => <WorkerRow key={worker.id} worker={worker} shiftRate={group.shiftRate} />)}
