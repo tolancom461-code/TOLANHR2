@@ -3,7 +3,7 @@ import { createMysqlAttendanceSourceInboxStore } from '../attendance-source-inbo
 import { normalizeUtc } from '../attendance-source-inbox/validation';
 import { reviewId } from '../attendance-source-review/validation';
 import { getAdministrativeDayRange } from '../attendance-logic';
-import { liveAttendanceDate } from './service';
+import { buildLiveAttendanceReport, liveAttendanceDate, liveWorkerAmount } from './service';
 import { LiveAttendanceError, type LiveAttendanceSnapshot, type LiveAttendanceStore, type ShiftDailyRate } from './types';
 import type { MovementType, SourceSystem } from '../attendance-source-inbox/types';
 
@@ -53,7 +53,7 @@ export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: str
   if (!/^[A-Za-z0-9_]+$/.test(expectedDatabase)) throw new LiveAttendanceError('LIVE_ATTENDANCE_SCHEMA_NOT_READY');
   const streamId = configuredStream === null ? null : reviewId(configuredStream);
   const inbox = createMysqlAttendanceSourceInboxStore(pool, expectedDatabase);
-  return {
+  const store: LiveAttendanceStore = {
     async read(value) {
       const date = liveAttendanceDate(value);
       const bounds = getAdministrativeDayRange(date);
@@ -70,9 +70,10 @@ export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: str
         await connection.beginTransaction();
         transaction = true;
         const [tables] = await connection.execute<RowDataPacket[]>(
-          "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' AND TABLE_NAME IN ('attendance_biometric_worker_links','group_schedule_rate_history')", [expectedDatabase]);
+          "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' AND TABLE_NAME IN ('attendance_biometric_worker_links','group_schedule_rate_history','live_attendance_worker_rates')", [expectedDatabase]);
         const directoryAvailable = tables.some(table => table.name === 'attendance_biometric_worker_links');
         const historyAvailable = tables.some(table => table.name === 'group_schedule_rate_history');
+        const workerRatesAvailable = tables.some(table => table.name === 'live_attendance_worker_rates');
         const [groups] = historyAvailable
           ? await connection.execute<RowDataPacket[]>(`SELECT g.id, g.name, rate.group_id AS rate_group_id, rate.is_active, rate.daily_rate
               FROM \`groups\` g LEFT JOIN (
@@ -84,6 +85,9 @@ export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: str
               ORDER BY g.id`, [date, date])
           : await connection.query<RowDataPacket[]>('SELECT id,name FROM `groups` ORDER BY id');
         const [workers] = await connection.query<RowDataPacket[]>('SELECT id,code,full_name,group_id,status FROM workers ORDER BY id');
+        const [workerRates] = workerRatesAvailable
+          ? await connection.execute<RowDataPacket[]>('SELECT worker_id,amount FROM live_attendance_worker_rates WHERE work_date=?', [date])
+          : [[]];
         const [movements] = await connection.execute<RowDataPacket[]>(liveMovementSql(directoryAvailable), [streamId, sqlUtc(bounds.start), sqlUtc(bounds.endExclusive)]);
         if (movements.length > MAX_MOVEMENTS) throw new LiveAttendanceError('LIVE_ATTENDANCE_LIMIT_EXCEEDED');
         await connection.commit();
@@ -95,6 +99,8 @@ export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: str
           movements: movements.map(row => ({ id: String(row.id), source: row.source as SourceSystem, eventType: row.event_type as MovementType,
             workerId: row.resolved_worker_id === null ? null : Number(row.resolved_worker_id), eventTimeUtc: normalizeUtc(row.event_iso) })),
           directoryAvailable,
+          workerRatesAvailable,
+          workerRateOverrides: workerRates.map(row => ({ workerId: Number(row.worker_id), workDate: date, amount: liveWorkerAmount(String(row.amount)) })),
         };
         return snapshot;
       } catch (error) {
@@ -105,5 +111,52 @@ export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: str
           ? 'LIVE_ATTENDANCE_SCHEMA_NOT_READY' : 'LIVE_ATTENDANCE_UNAVAILABLE');
       } finally { connection?.release(); }
     },
+    async saveWorkerRate(input, actorId) {
+      const date = liveAttendanceDate(input.date);
+      if (![input.workerId, actorId].every(id => Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647)) {
+        throw new LiveAttendanceError('LIVE_ATTENDANCE_INVALID_WORKER');
+      }
+      const amount = input.amount === null ? null : liveWorkerAmount(input.amount);
+      const expectedAmount = input.expectedAmount === null ? null : liveWorkerAmount(input.expectedAmount);
+      const snapshot = await store.read(date);
+      if (!snapshot.workerRatesAvailable) throw new LiveAttendanceError('LIVE_ATTENDANCE_WORKER_RATES_SCHEMA_NOT_READY');
+      const report = buildLiveAttendanceReport(date, snapshot);
+      const worker = report.groups.flatMap(group => group.workers).find(item => item.id === input.workerId);
+      if (!worker?.present) throw new LiveAttendanceError('LIVE_ATTENDANCE_WORKER_NOT_PRESENT');
+
+      let connection: PoolConnection | undefined;
+      let transaction = false;
+      try {
+        connection = await pool.getConnection();
+        const [[selected]] = await connection.query<RowDataPacket[]>('SELECT DATABASE() AS database_name');
+        if (selected?.database_name !== expectedDatabase) throw new LiveAttendanceError('LIVE_ATTENDANCE_DATABASE_MISMATCH');
+        await connection.query("SET SESSION time_zone = '+00:00'");
+        await connection.beginTransaction();
+        transaction = true;
+        // The worker lock also serializes concurrent first overrides with no row yet.
+        const [workers] = await connection.execute<RowDataPacket[]>('SELECT id FROM workers WHERE id=? FOR UPDATE', [input.workerId]);
+        if (!workers.length) throw new LiveAttendanceError('LIVE_ATTENDANCE_INVALID_WORKER');
+        const [rates] = await connection.execute<RowDataPacket[]>(
+          'SELECT amount FROM live_attendance_worker_rates WHERE worker_id=? AND work_date=? FOR UPDATE', [input.workerId, date]);
+        const currentAmount = rates.length ? liveWorkerAmount(String(rates[0].amount)) : null;
+        if (currentAmount !== expectedAmount) throw new LiveAttendanceError('LIVE_ATTENDANCE_WORKER_RATE_CONFLICT');
+        if (amount === null) {
+          await connection.execute('DELETE FROM live_attendance_worker_rates WHERE worker_id=? AND work_date=?', [input.workerId, date]);
+        } else {
+          await connection.execute(`INSERT INTO live_attendance_worker_rates (worker_id,work_date,amount,updated_by,updated_at)
+            VALUES (?,?,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE amount=VALUES(amount),updated_by=VALUES(updated_by),updated_at=UTC_TIMESTAMP(6)`,
+          [input.workerId, date, amount, actorId]);
+        }
+        await connection.commit();
+        transaction = false;
+      } catch (error) {
+        if (transaction) { try { await connection?.rollback(); } catch { /* Preserve the original failure. */ } }
+        if (error instanceof LiveAttendanceError) throw error;
+        const code = (error as { code?: string }).code;
+        throw new LiveAttendanceError(['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR'].includes(code ?? '')
+          ? 'LIVE_ATTENDANCE_WORKER_RATES_SCHEMA_NOT_READY' : 'LIVE_ATTENDANCE_UNAVAILABLE');
+      } finally { connection?.release(); }
+    },
   };
+  return store;
 }

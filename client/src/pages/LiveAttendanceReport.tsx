@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import { Activity, AlertCircle, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Fingerprint, Loader2, QrCode, RefreshCw, Search, UsersRound } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
+import { useAuth } from '@/_core/hooks/useAuth';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { toast } from 'sonner';
 import type { LiveMovement, LiveWorker, ShiftDailyRate } from '../../../server/live-attendance/types';
 
 const movementNames: Record<LiveMovement['eventType'], string> = {
@@ -17,21 +20,21 @@ const clock = new Intl.DateTimeFormat('ar-SA', { timeZone: 'Asia/Riyadh', hour: 
 const rateFormat = new Intl.NumberFormat('ar-SA-u-nu-latn', { maximumFractionDigits: 2 });
 const rateLabels = { default: 'افتراضي', inactive: 'اليوم معطّل', unrecorded: 'غير مسجّل', unavailable: 'غير متاح' };
 
-function ShiftRate({ rate }: { rate: ShiftDailyRate }) {
+function ShiftRate({ rate, label = 'مبلغ الوردية اليومي' }: { rate: ShiftDailyRate; label?: string }) {
   return <span className="shrink-0 text-right">
-    <span className="block text-xs text-muted-foreground">مبلغ الوردية اليومي</span>
+    <span className="block text-xs text-muted-foreground">{label}</span>
     <span className="mt-1 block text-sm font-medium tabular-nums">
       {rate.status === 'amount' ? <><bdi>{rateFormat.format(Number(rate.amount))}</bdi> ريال</> : rateLabels[rate.status]}
     </span>
   </span>;
 }
 
-function GroupAttendanceTotal({ rate, presentCount }: { rate: ShiftDailyRate | null; presentCount: number }) {
+function GroupAttendanceTotal({ rate }: { rate: ShiftDailyRate | null }) {
   return <span className="shrink-0 text-right">
     <span className="block text-xs text-muted-foreground">إجمالي مبلغ الحضور</span>
     <span className="mt-1 block text-sm font-semibold tabular-nums">
       {rate?.status === 'amount'
-        ? <><bdi>{rateFormat.format(Math.round(Number(rate.amount) * 100) * presentCount / 100)}</bdi> ريال</>
+        ? <><bdi>{rateFormat.format(Number(rate.amount))}</bdi> ريال</>
         : rate ? rateLabels[rate.status] : rateLabels.unrecorded}
     </span>
   </span>;
@@ -59,7 +62,11 @@ function Source({ source }: { source: LiveMovement['source'] }) {
   </span>;
 }
 
-function WorkerRow({ worker, shiftRate }: { worker: LiveWorker; shiftRate: ShiftDailyRate | null }) {
+function WorkerRow({ worker, canEditRate, onEditRate }: {
+  worker: LiveWorker;
+  canEditRate: boolean;
+  onEditRate: (worker: LiveWorker) => void;
+}) {
   const first = worker.movements[0];
   const last = worker.movements[worker.movements.length - 1];
   return <div className="rounded-xl border bg-background p-3 sm:p-4">
@@ -68,8 +75,13 @@ function WorkerRow({ worker, shiftRate }: { worker: LiveWorker; shiftRate: Shift
         <p className="mt-1 text-xs text-muted-foreground"><bdi>{worker.code}</bdi>
           {worker.status !== 'active' && <span> · {worker.status === 'archived' ? 'مؤرشف' : 'غير نشط'}</span>}</p>
       </div>
-      <div className="flex shrink-0 items-start gap-3">
-        {worker.present && shiftRate && <ShiftRate rate={shiftRate} />}
+      <div className="flex max-w-full flex-wrap items-start gap-3">
+        {worker.present && <div className="space-y-1.5">
+          <ShiftRate rate={worker.dailyRate ?? { status: 'unrecorded' }} label="مبلغ العامل اليومي" />
+          {worker.rateOverride != null && <span className="block text-xs text-amber-700 dark:text-amber-400">معدّل يدويًا</span>}
+          {canEditRate && <Button type="button" size="sm" variant="outline" onClick={() => onEditRate(worker)}
+            aria-label={`تعديل مبلغ ${worker.name}`}>تعديل المبلغ</Button>}
+        </div>}
         <Badge variant="outline" className={worker.present ? 'shrink-0 border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' : 'shrink-0 text-muted-foreground'}>
           {worker.present ? 'حضر' : 'لا توجد حركة'}
         </Badge>
@@ -92,19 +104,61 @@ function WorkerRow({ worker, shiftRate }: { worker: LiveWorker; shiftRate: Shift
   </div>;
 }
 
+type WorkerRateEdit = {
+  date: string;
+  workerId: number;
+  workerName: string;
+  workerCode: string;
+  expectedAmount: string | null;
+  amount: string;
+};
+
 export default function LiveAttendanceReport() {
+  const { user } = useAuth();
+  const utils = trpc.useUtils();
   const today = todayInRiyadh();
   const [date, setDate] = useState(today);
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<string[]>([]);
   const [presentOnly, setPresentOnly] = useState(false);
+  const [editingRate, setEditingRate] = useState<WorkerRateEdit | null>(null);
+  const canManageRates = ['admin_affairs', 'super_admin'].some(role => role === user?.role);
+  const saveWorkerRate = trpc.liveAttendance.saveWorkerRate.useMutation({
+    onSuccess: (_result, input) => {
+      setEditingRate(null);
+      void utils.liveAttendance.report.invalidate({ date: input.date });
+      toast.success(input.amount === null ? 'تم استخدام مبلغ المجموعة لهذا العامل واليوم' : 'تم حفظ مبلغ العامل لهذا اليوم');
+    },
+    onError: (error, input) => {
+      if (error.data?.code === 'CONFLICT') {
+        setEditingRate(null);
+        void utils.liveAttendance.report.invalidate({ date: input.date });
+        toast.error('تغيّر مبلغ العامل منذ فتح التعديل. حُدّث التقرير؛ افتح التعديل مرة أخرى.');
+        return;
+      }
+      toast.error(error.message);
+    },
+  });
   const dateIsValid = validDate(date);
   const report = trpc.liveAttendance.report.useQuery({ date }, {
     enabled: dateIsValid, retry: false, staleTime: 5_000, refetchInterval: 15_000, refetchIntervalInBackground: false,
   });
   const data = dateIsValid ? report.data : undefined;
+  const canEditRates = canManageRates && Boolean(data?.workerRatesAvailable) && !saveWorkerRate.isPending;
   const groups = (data?.groups ?? []).filter(group => group.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const changeDate = (value: string) => { setDate(value); setExpanded([]); };
+  const openRateEditor = (worker: LiveWorker) => {
+    if (!canEditRates || !worker.present) return;
+    saveWorkerRate.reset();
+    setEditingRate({ date, workerId: worker.id, workerName: worker.name, workerCode: worker.code,
+      expectedAmount: worker.rateOverride ?? null, amount: worker.dailyRate?.status === 'amount' ? worker.dailyRate.amount : '' });
+  };
+  const amountIsValid = editingRate !== null && /^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/.test(editingRate.amount);
+  const persistWorkerRate = (amount: string | null) => {
+    if (!editingRate || !canEditRates || (amount !== null && !amountIsValid)) return;
+    saveWorkerRate.mutate({ date: editingRate.date, workerId: editingRate.workerId,
+      amount, expectedAmount: editingRate.expectedAmount });
+  };
 
   return <div dir="rtl" className="mx-auto w-full max-w-6xl space-y-5 p-4 md:p-6">
     <header className="flex flex-wrap items-start justify-between gap-4">
@@ -162,11 +216,11 @@ export default function LiveAttendanceReport() {
               </span><ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180 sm:order-last" />
               <span className="flex w-full flex-wrap items-start gap-x-6 gap-y-3 sm:w-auto">
                 {group.shiftRate && <ShiftRate rate={group.shiftRate} />}
-                <GroupAttendanceTotal rate={group.shiftRate} presentCount={group.presentCount} />
+                <GroupAttendanceTotal rate={group.attendanceTotal} />
               </span>
             </button></CollapsibleTrigger>
             <CollapsibleContent data-live-group-content><div className="grid gap-3 border-t py-4 md:grid-cols-2">
-              {workers.map(worker => <WorkerRow key={worker.id} worker={worker} shiftRate={group.shiftRate} />)}
+              {workers.map(worker => <WorkerRow key={worker.id} worker={worker} canEditRate={canEditRates} onEditRate={openRateEditor} />)}
               {workers.length === 0 && <p className="py-5 text-center text-sm text-muted-foreground md:col-span-2">{presentOnly ? 'لا يوجد حاضرون في هذه المجموعة لهذا التاريخ.' : 'لا يوجد عمال منتمون إلى هذه المجموعة.'}</p>}
             </div></CollapsibleContent>
           </Collapsible>;
@@ -174,5 +228,39 @@ export default function LiveAttendanceReport() {
       </div>
       {groups.length === 0 && <p className="rounded-xl border py-12 text-center text-sm text-muted-foreground">{search ? 'لا توجد مجموعة تطابق البحث.' : 'لا توجد مجموعات أو عمال لعرضهم.'}</p>}
     </>}
+    <Dialog open={editingRate !== null} onOpenChange={open => { if (!open && !saveWorkerRate.isPending) setEditingRate(null); }}>
+      <DialogContent dir="rtl" showCloseButton={!saveWorkerRate.isPending}>
+        <form className="space-y-5" onSubmit={event => { event.preventDefault(); persistWorkerRate(editingRate?.amount ?? ''); }}>
+          <DialogHeader className="text-right sm:text-right">
+            <DialogTitle>تعديل مبلغ العامل</DialogTitle>
+            <DialogDescription>
+              تعديل مبلغ هذا العامل في اليوم الوظيفي المحدد فقط، ويُحدَّث إجمالي حضور مجموعته بعد الحفظ.
+            </DialogDescription>
+          </DialogHeader>
+          {editingRate && <>
+            <div className="space-y-1 rounded-lg bg-muted/50 p-3 text-sm">
+              <p className="break-words font-medium">{editingRate.workerName} <bdi className="text-muted-foreground">({editingRate.workerCode})</bdi></p>
+              <p>اليوم الوظيفي: <bdi>{editingRate.date}</bdi></p>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="live-worker-rate">المبلغ اليومي بالريال</Label>
+              <Input id="live-worker-rate" dir="ltr" inputMode="decimal" maxLength={11}
+                value={editingRate.amount} disabled={saveWorkerRate.isPending} placeholder="120.00"
+                aria-describedby="live-worker-rate-help" aria-invalid={editingRate.amount !== '' && !amountIsValid}
+                onChange={event => setEditingRate(previous => previous ? { ...previous, amount: event.target.value } : null)} />
+              <p id="live-worker-rate-help" className="text-xs text-muted-foreground">من 0 إلى 99,999,999.99 ريال، بحد أقصى منزلتين عشريتين.</p>
+            </div>
+            <DialogFooter className="flex-wrap">
+              {editingRate.expectedAmount !== null && <Button type="button" variant="outline" disabled={!canEditRates}
+                onClick={() => persistWorkerRate(null)}>استخدام مبلغ المجموعة</Button>}
+              <Button type="button" variant="outline" disabled={saveWorkerRate.isPending} onClick={() => setEditingRate(null)}>إلغاء</Button>
+              <Button type="submit" disabled={!canEditRates || !amountIsValid}>
+                {saveWorkerRate.isPending && <Loader2 className="size-4 animate-spin" />}{saveWorkerRate.isPending ? 'جارٍ الحفظ…' : 'حفظ المبلغ'}
+              </Button>
+            </DialogFooter>
+          </>}
+        </form>
+      </DialogContent>
+    </Dialog>
   </div>;
 }

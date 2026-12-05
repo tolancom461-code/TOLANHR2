@@ -1,6 +1,6 @@
 import { riyadhCalendarBounds } from '../attendance-source-review/validation';
 import { getAdministrativeDayRange } from '../attendance-logic';
-import { LiveAttendanceError, type LiveAttendanceReport, type LiveAttendanceSnapshot, type LiveWorker } from './types';
+import { LiveAttendanceError, type LiveAttendanceReport, type LiveAttendanceSnapshot, type LiveWorker, type ShiftDailyRate } from './types';
 
 /** Validate the selected work date without changing the program's day boundary. */
 export function liveAttendanceDate(value: string): string {
@@ -13,6 +13,26 @@ export function liveAttendanceDate(value: string): string {
   }
 }
 
+/** Display-only worker amounts use the same two-decimal range as the stored rate. */
+export function liveWorkerAmount(value: string): string {
+  if (typeof value !== 'string' || !/^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/.test(value)) {
+    throw new LiveAttendanceError('LIVE_ATTENDANCE_INVALID_AMOUNT');
+  }
+  const [whole, fraction = ''] = value.split('.');
+  return `${whole}.${fraction.padEnd(2, '0')}`;
+}
+
+function attendanceTotal(group: LiveAttendanceReport['groups'][number]): ShiftDailyRate | null {
+  const present = group.workers.filter(worker => worker.present);
+  if (!present.length) return group.shiftRate?.status === 'amount' ? { status: 'amount', amount: '0.00' } : group.shiftRate;
+  let cents = 0;
+  for (const worker of present) {
+    if (worker.dailyRate?.status !== 'amount') return worker.dailyRate;
+    cents += Math.round(Number(worker.dailyRate.amount) * 100);
+  }
+  return { status: 'amount', amount: (cents / 100).toFixed(2) };
+}
+
 /** Presence is source evidence, independent of movement type and processing outcome. */
 export function buildLiveAttendanceReport(date: string, snapshot: LiveAttendanceSnapshot): LiveAttendanceReport {
   liveAttendanceDate(date);
@@ -20,12 +40,16 @@ export function buildLiveAttendanceReport(date: string, snapshot: LiveAttendance
   const lower = bounds.start.getTime();
   const upper = bounds.endExclusive.getTime();
   const groups = new Map<number | null, LiveAttendanceReport['groups'][number]>();
-  for (const group of snapshot.groups) groups.set(group.id, { ...group, presentCount: 0, workers: [] });
+  for (const group of snapshot.groups) groups.set(group.id, { ...group, attendanceTotal: null, presentCount: 0, workers: [] });
+  const overrides = new Map((snapshot.workerRateOverrides ?? []).filter(row => row.workDate === date)
+    .map(row => [row.workerId, liveWorkerAmount(row.amount)]));
   const workers = new Map<number, LiveWorker>();
   for (const worker of snapshot.workers) {
     const groupId = worker.groupId !== null && groups.has(worker.groupId) ? worker.groupId : null;
-    if (!groups.has(groupId)) groups.set(null, { id: null, name: 'بدون مجموعة', shiftRate: null, presentCount: 0, workers: [] });
-    const item: LiveWorker = { id: worker.id, code: worker.code, name: worker.name, status: worker.status, present: false, movements: [] };
+    if (!groups.has(groupId)) groups.set(null, { id: null, name: 'بدون مجموعة', shiftRate: null, attendanceTotal: null, presentCount: 0, workers: [] });
+    const rateOverride = overrides.get(worker.id) ?? null;
+    const item: LiveWorker = { id: worker.id, code: worker.code, name: worker.name, status: worker.status, present: false, movements: [],
+      rateOverride, dailyRate: rateOverride === null ? groups.get(groupId)!.shiftRate : { status: 'amount', amount: rateOverride } };
     workers.set(item.id, item);
     groups.get(groupId)!.workers.push(item);
   }
@@ -44,11 +68,13 @@ export function buildLiveAttendanceReport(date: string, snapshot: LiveAttendance
   const items = Array.from(groups.values()).sort((a, b) => a.id === null ? 1 : b.id === null ? -1 : compareNames(a, b));
   for (const group of items) {
     group.presentCount = group.workers.filter(worker => worker.present).length;
+    group.attendanceTotal = attendanceTotal(group);
     group.workers.sort((a, b) => Number(b.present) - Number(a.present) || compareNames(a, b));
     for (const worker of group.workers) worker.movements.sort((a, b) => a.eventTimeUtc.localeCompare(b.eventTimeUtc) || a.id.localeCompare(b.id));
   }
   return {
     date, generatedAtUtc: new Date().toISOString(), directoryAvailable: snapshot.directoryAvailable,
+    workerRatesAvailable: snapshot.workerRatesAvailable ?? false,
     summary: { groups: items.length, workers: workers.size, present: Array.from(workers.values()).filter(worker => worker.present).length,
       movements: seen.size, unmatchedMovements },
     groups: items,

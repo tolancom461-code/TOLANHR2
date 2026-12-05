@@ -739,6 +739,17 @@ export const payOverrides = mysqlTable("pay_overrides", {
 	updatedAt: timestamp("updated_at", { mode: 'string' }).defaultNow().onUpdateNow().notNull(),
 });
 
+export const liveAttendanceWorkerRates = mysqlTable("live_attendance_worker_rates", {
+	workerId: int("worker_id").notNull().references(() => workers.id, { onDelete: "cascade", onUpdate: "cascade" }),
+	workDate: date("work_date", { mode: "string" }).notNull(),
+	amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
+	updatedBy: int("updated_by").references(() => users.id, { onDelete: "set null", onUpdate: "cascade" }),
+	updatedAt: datetime("updated_at", { mode: "string", fsp: 6 }).default(sql`CURRENT_TIMESTAMP(6)`).notNull(),
+}, (table) => [
+	primaryKey({ columns: [table.workerId, table.workDate] }),
+	index("idx_live_worker_rates_date").on(table.workDate, table.workerId),
+]);
+
 export const paymentVouchers = mysqlTable("payment_vouchers", {
 	id: int().autoincrement().notNull(),
 	voucherNumber: int("voucher_number").notNull(),

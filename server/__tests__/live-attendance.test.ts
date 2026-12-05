@@ -112,7 +112,8 @@ describe('daily source-evidence attendance', () => {
 
 function api(role: string | null) {
   const read = vi.fn(async (_date: string) => snapshot());
-  const load = vi.fn(async () => ({ read }));
+  const saveWorkerRate = vi.fn(async () => {});
+  const load = vi.fn(async () => ({ read, saveWorkerRate }));
   const procedures = createLiveAttendanceProcedures(load);
   return { caller: router(procedures).createCaller({ user: role ? { id: 7, role } : null } as never), load, read, procedures };
 }
@@ -135,9 +136,9 @@ describe('live report API', () => {
     expect(f.load).not.toHaveBeenCalled();
   });
 
-  it('exposes a read-only query and safe errors rather than showing unavailable data as zero', async () => {
+  it('keeps report reads as a query and returns safe errors rather than showing unavailable data as zero', async () => {
     const f = api('accountant');
-    expect(Object.keys(f.procedures)).toEqual(['report']);
+    expect(Object.keys(f.procedures)).toEqual(['report', 'saveWorkerRate']);
     expect(f.procedures.report._def.type).toBe('query');
     f.read.mockRejectedValueOnce(new Error('PRIVATE_DATABASE_CREDENTIAL'));
     const error = await f.caller.report({ date }).catch(error => error);
