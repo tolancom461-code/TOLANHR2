@@ -1,3 +1,4 @@
+import { readActiveShift } from './db/dated-schedules';
 /**
  * ============================================
  * Administrative Day & Smart Attendance Logic
@@ -140,7 +141,7 @@ export async function getGroupShiftInfo(groupId: number, workDate: string) {
   const db = await getDb();
   if (!db) return null;
   
-  const { groups, groupSchedules } = await import('../drizzle/schema');
+  const { groups } = await import('../drizzle/schema');
   
   // الحصول على معلومات المجموعة
   const [group] = await db.select().from(groups).where(eq(groups.id, groupId)).limit(1);
@@ -156,24 +157,7 @@ export async function getGroupShiftInfo(groupId: number, workDate: string) {
     };
   }
   
-  // الحصول على يوم الأسبوع (0 = الأحد)
-  const date = new Date(workDate);
-  const dayOfWeek = date.getDay();
-  
-  // البحث عن جدول الوردية لهذا اليوم
-  const [schedule] = await db
-    .select()
-    .from(groupSchedules)
-    .where(
-      and(
-        eq(groupSchedules.groupId, groupId),
-        eq(groupSchedules.dayOfWeek, dayOfWeek),
-        eq(groupSchedules.isActive, true)
-      )
-    )
-    .orderBy(desc(groupSchedules.effectiveDate))
-    .limit(1);
-  
+  const schedule = await readActiveShift(db, groupId, workDate);
   if (schedule) {
     return {
       isFlexible: false,

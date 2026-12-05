@@ -1,3 +1,4 @@
+import { readActiveShift } from './dated-schedules';
 import { eq, desc, and, or, like, gte, lt, lte, ne, sql, count } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { getAdministrativeWorkDate } from '../attendance-logic';
@@ -178,26 +179,8 @@ export async function calculateDailyFinanceFromAttendance(workerId: number, work
       
       // Get shift times from weekly schedule based on day of week and effective date
       const workDateObj = typeof workDate === 'string' ? new Date(workDate + 'T00:00:00') : workDate;
-      const dayOfWeek = workDateObj.getDay();
       const workDateStr = typeof workDate === 'string' ? workDate : workDateObj.toLocaleDateString('en-CA');
-      
-      const [schedule] = await db
-        .select()
-        .from(groupSchedules)
-        .where(
-          and(
-            eq(groupSchedules.groupId, effectiveGroupId),
-            eq(groupSchedules.dayOfWeek, dayOfWeek),
-            eq(groupSchedules.isActive, true),
-            or(
-              isNull(groupSchedules.effectiveDate),
-              sql`${groupSchedules.effectiveDate} <= ${workDateStr}`
-            )
-          )
-        )
-        .orderBy(desc(groupSchedules.effectiveDate))
-        .limit(1);
-      
+      const schedule = await readActiveShift(db, effectiveGroupId, workDateStr);
       if (schedule) {
         shiftStartTime = schedule.startTime;
         shiftEndTime = schedule.endTime;

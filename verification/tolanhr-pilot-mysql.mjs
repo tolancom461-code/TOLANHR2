@@ -11,7 +11,7 @@ const appDirectory = path.resolve(import.meta.dirname, '..');
 const binary = 'C:/Program Files/MySQL/MySQL Server 8.4/bin/mysqld.exe';
 export const osEnvironmentKeys = ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'COMSPEC', 'SystemDrive', 'PATHEXT'];
 
-export async function startTolanHrMysql() {
+export async function startTolanHrMysql({ allowDeletes = false } = {}) {
   await fs.access(binary);
   const temp = path.join(appDirectory, 'tmp');
   await fs.mkdir(temp, { recursive: true });
@@ -78,7 +78,7 @@ export async function startTolanHrMysql() {
       + `GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1';\n`
       + `CREATE DATABASE \`${schema}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;\n`
       + `CREATE USER '${appUser}'@'127.0.0.1' IDENTIFIED BY '${appPassword}';\n`
-      + `GRANT SELECT, INSERT, UPDATE ON \`${schema}\`.* TO '${appUser}'@'127.0.0.1';\n`, { flag: 'wx', mode: 0o600 });
+      + `GRANT SELECT, INSERT, UPDATE${allowDeletes ? ', DELETE' : ''} ON \`${schema}\`.* TO '${appUser}'@'127.0.0.1';\n`, { flag: 'wx', mode: 0o600 });
     server = start(['--no-defaults', `--basedir=${basedir}`, `--datadir=${data}`, '--bind-address=127.0.0.1',
       `--port=${port}`, '--mysqlx=OFF', '--skip-name-resolve', '--default-time-zone=+00:00', '--skip-log-bin',
       '--max-connections=15', '--innodb-buffer-pool-size=67108864', '--local-infile=OFF',

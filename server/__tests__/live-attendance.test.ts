@@ -7,7 +7,9 @@ import { LiveAttendanceError, type LiveAttendanceSnapshot } from '../live-attend
 const date = '2026-12-01';
 function snapshot(): LiveAttendanceSnapshot {
   return {
-    groups: [{ id: 4, name: 'الزراعة' }, { id: 5, name: 'النظافة' }, { id: 6, name: 'مجموعة فارغة' }],
+    groups: [{ id: 4, name: 'الزراعة', shiftRate: { status: 'amount', amount: '120.00' } },
+      { id: 5, name: 'النظافة', shiftRate: { status: 'default' } },
+      { id: 6, name: 'مجموعة فارغة', shiftRate: { status: 'unrecorded' } }],
     workers: [
       { id: 1, code: 'W1', name: 'عامل دخول', groupId: 4, status: 'active' },
       { id: 2, code: 'W2', name: 'عامل انصراف', groupId: 4, status: 'active' },
@@ -30,7 +32,7 @@ describe('daily source-evidence attendance', () => {
       movement('d', 3, 'break_out'), movement('e', 3, 'break_in'), movement('f', 3, 'overtime_in'), movement('g', 3, 'overtime_out')];
     const result = buildLiveAttendanceReport(date, state);
     expect(result.summary).toMatchObject({ present: 3, workers: 5, movements: 7, unmatchedMovements: 0 });
-    expect(result.groups.find(group => group.id === 4)?.presentCount).toBe(2);
+    expect(result.groups.find(group => group.id === 4)).toMatchObject({ presentCount: 2, shiftRate: { status: 'amount', amount: '120.00' } });
     expect(result.groups.find(group => group.id === 5)?.presentCount).toBe(1);
     expect(result.groups.find(group => group.id === 5)?.workers.find(worker => worker.id === 4)).toMatchObject({ present: false, movements: [] });
   });
@@ -57,7 +59,7 @@ describe('daily source-evidence attendance', () => {
     const state = snapshot(); state.movements = [movement('a', 5)];
     const result = buildLiveAttendanceReport(date, state);
     expect(result.groups.find(group => group.id === 6)).toMatchObject({ presentCount: 0, workers: [] });
-    expect(result.groups.find(group => group.id === null)).toMatchObject({ name: 'بدون مجموعة', presentCount: 1 });
+    expect(result.groups.find(group => group.id === null)).toMatchObject({ name: 'بدون مجموعة', presentCount: 1, shiftRate: null });
     expect(result.groups.flatMap(group => group.workers)).toHaveLength(5);
   });
 

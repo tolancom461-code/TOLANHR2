@@ -31,7 +31,8 @@ import { getRoleLabel } from '../permissions';
 import { inArray, isNull, isNotNull, between } from "drizzle-orm";
 import type { Worker as DbWorker } from "../../drizzle/schema";
 import { ENV } from '../_core/env';
-import { getDb, safeParseDecimal, safeParseInt } from './connection';
+import { getDb, safeParseDecimal, safeParseInt, withPayrollTransaction } from './connection';
+import { extendPayrollBatchGroups, lockPayrollGroups } from './payroll-batch-groups';
 
 // ============================================
 // Assignment Settlements (تسويات الانتدابات)
@@ -193,15 +194,29 @@ export async function checkBatchAssignments(batchId: number) {
  * 2. يضيف العامل بالمبلغ في دفعة المركز المنتدب إليه (إذا وُجدت) أو ينشئ بند تسوية
  * 3. يحفظ قيد التسوية في جدول assignment_settlements
  */
-export async function applyAssignmentSettlements(params: {
+type ApplySettlements = {
   batchId: number;
   assignmentIds: number[];
   appliedBy: number;
-}) {
+};
+
+export async function applyAssignmentSettlements(params: ApplySettlements) {
+  return withPayrollTransaction(() => persistAssignmentSettlements(params));
+}
+
+async function persistAssignmentSettlements(params: ApplySettlements) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
 
   const { batchId, assignmentIds, appliedBy } = params;
+
+  if (assignmentIds.length) {
+    const targets = await db.select({ groupId: temporaryAssignments.toGroupId }).from(temporaryAssignments)
+      .where(inArray(temporaryAssignments.id, assignmentIds));
+    await lockPayrollGroups(db, targets.flatMap(row => row.groupId === null ? [] : [row.groupId]));
+  }
+  // Recheck already-applied settlements only after obtaining the source batch lock.
+  await db.select({ id: payrollBatches.id }).from(payrollBatches).where(eq(payrollBatches.id, batchId)).for('update');
 
   // فحص الانتدابات المطلوبة
   const checkResult = await checkBatchAssignments(batchId);
@@ -266,12 +281,13 @@ export async function applyAssignmentSettlements(params: {
           eq(payrollBatches.status, 'draft')
         )
       )
-      .limit(1);
+      .limit(1).for('update');
 
     let toBatchId: number | null = null;
 
     if (targetBatch) {
       toBatchId = targetBatch.id;
+      if (settlement.toGroupId) await extendPayrollBatchGroups(db, targetBatch.id, [settlement.toGroupId]);
 
       // التحقق من أن العامل ليس موجوداً مسبقاً في الدفعة المستهدفة
       const [existingItem] = await db

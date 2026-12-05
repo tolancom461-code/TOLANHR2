@@ -3,11 +3,19 @@ import { createMysqlAttendanceSourceInboxStore } from '../attendance-source-inbo
 import { normalizeUtc } from '../attendance-source-inbox/validation';
 import { reviewId, riyadhCalendarBounds } from '../attendance-source-review/validation';
 import { liveAttendanceDate } from './service';
-import { LiveAttendanceError, type LiveAttendanceSnapshot, type LiveAttendanceStore } from './types';
+import { LiveAttendanceError, type LiveAttendanceSnapshot, type LiveAttendanceStore, type ShiftDailyRate } from './types';
 import type { MovementType, SourceSystem } from '../attendance-source-inbox/types';
 
 const MAX_MOVEMENTS = 50_000;
 const uuidSql = '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$';
+
+function shiftRate(row: RowDataPacket, historyAvailable: boolean): ShiftDailyRate {
+  if (!historyAvailable) return { status: 'unavailable' };
+  if (row.rate_group_id == null || Number(row.is_active) === -1) return { status: 'unrecorded' };
+  if (Number(row.is_active) === 0) return { status: 'inactive' };
+  if (row.daily_rate == null) return { status: 'default' };
+  return { status: 'amount', amount: String(row.daily_rate) };
+}
 
 /** Resolve enrollment identities, never names or a reused PIN. Outcomes do not filter presence. */
 export function liveMovementSql(directoryAvailable: boolean) {
@@ -59,16 +67,26 @@ export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: str
         await connection.beginTransaction();
         transaction = true;
         const [tables] = await connection.execute<RowDataPacket[]>(
-          "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' AND TABLE_NAME='attendance_biometric_worker_links'", [expectedDatabase]);
-        const directoryAvailable = tables.length === 1;
-        const [groups] = await connection.query<RowDataPacket[]>('SELECT id,name FROM `groups` ORDER BY id');
+          "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' AND TABLE_NAME IN ('attendance_biometric_worker_links','group_schedule_rate_history')", [expectedDatabase]);
+        const directoryAvailable = tables.some(table => table.name === 'attendance_biometric_worker_links');
+        const historyAvailable = tables.some(table => table.name === 'group_schedule_rate_history');
+        const [groups] = historyAvailable
+          ? await connection.execute<RowDataPacket[]>(`SELECT g.id, g.name, rate.group_id AS rate_group_id, rate.is_active, rate.daily_rate
+              FROM \`groups\` g LEFT JOIN (
+                SELECT group_id, day_of_week, MAX(effective_date) AS effective_date FROM group_schedule_rate_history
+                WHERE day_of_week = DAYOFWEEK(?) - 1 AND effective_date <= ? GROUP BY group_id, day_of_week
+              ) latest ON latest.group_id = g.id
+              LEFT JOIN group_schedule_rate_history rate
+                ON rate.group_id = latest.group_id AND rate.day_of_week = latest.day_of_week AND rate.effective_date = latest.effective_date
+              ORDER BY g.id`, [date, date])
+          : await connection.query<RowDataPacket[]>('SELECT id,name FROM `groups` ORDER BY id');
         const [workers] = await connection.query<RowDataPacket[]>('SELECT id,code,full_name,group_id,status FROM workers ORDER BY id');
         const [movements] = await connection.execute<RowDataPacket[]>(liveMovementSql(directoryAvailable), [streamId, bounds.lowerUtc, bounds.upperUtcExclusive]);
         if (movements.length > MAX_MOVEMENTS) throw new LiveAttendanceError('LIVE_ATTENDANCE_LIMIT_EXCEEDED');
         await connection.commit();
         transaction = false;
         const snapshot: LiveAttendanceSnapshot = {
-          groups: groups.map(row => ({ id: Number(row.id), name: String(row.name) })),
+          groups: groups.map(row => ({ id: Number(row.id), name: String(row.name), shiftRate: shiftRate(row, historyAvailable) })),
           workers: workers.map(row => ({ id: Number(row.id), code: String(row.code), name: String(row.full_name), status: String(row.status),
             groupId: row.group_id === null ? null : Number(row.group_id) })),
           movements: movements.map(row => ({ id: String(row.id), source: row.source as SourceSystem, eventType: row.event_type as MovementType,

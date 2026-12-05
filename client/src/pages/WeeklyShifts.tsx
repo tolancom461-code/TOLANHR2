@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { trpc } from '@/lib/trpc';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -7,8 +7,8 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { toast } from 'sonner';
-import { Calendar, Clock, Save, AlertCircle, AlertTriangle, Info, History } from 'lucide-react';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Calendar, Clock, Save, LockKeyhole, History } from 'lucide-react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 
 const DAYS_OF_WEEK = [
@@ -30,140 +30,83 @@ interface DaySchedule {
   dailyRate: string; // ✅ الراتب اليومي المخصص لهذا اليوم (فارغ = استخدام راتب المجموعة)
 }
 
+const riyadhDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' });
+const arabicDate = new Intl.DateTimeFormat('ar-SA-u-ca-gregory', { timeZone: 'Asia/Riyadh', dateStyle: 'long' });
+function displayDate(value: string) {
+  return arabicDate.format(new Date(value + 'T12:00:00Z'));
+}
+
 export default function WeeklyShifts() {
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
-  const [applyOption, setApplyOption] = useState<'today' | 'custom'>('today');
-  const [customDate, setCustomDate] = useState<string>('');
-  const [schedules, setSchedules] = useState<DaySchedule[]>(
-    DAYS_OF_WEEK.map(day => ({
-      dayOfWeek: day.id,
-      startTime: '08:00',
-      endTime: '16:00',
-      requiredHours: 8,
-      isActive: true,
-      dailyRate: '', // فارغ = استخدام راتب المجموعة الافتراضي
-    }))
-  );
+  const [applyOption, setApplyOption] = useState<'today' | 'custom' | null>(null);
+  const [customDate, setCustomDate] = useState('');
+  const [edits, setEdits] = useState<Record<number, Partial<DaySchedule>>>({});
   const [showHistory, setShowHistory] = useState(false);
+  const today = riyadhDay.format(new Date());
+  const effectiveDate = applyOption === 'custom' ? customDate : today;
+  const dateReady = /^[1-9]\d{3}-\d{2}-\d{2}$/.test(effectiveDate);
 
+  const utils = trpc.useUtils();
   const { data: groups, isLoading: loadingGroups } = trpc.groups.list.useQuery();
-  const { data: existingSchedules, refetch: refetchSchedules } = trpc.groupSchedules.listByGroup.useQuery(
-    { groupId: selectedGroupId! },
-    { enabled: !!selectedGroupId }
-  );
-
-  // Get earliest safe date
-  const { data: earliestSafeData } = (trpc.groupSchedules as any).getEarliestSafeDate.useQuery(
-    { groupId: selectedGroupId! },
-    { enabled: !!selectedGroupId && applyOption === 'custom' }
-  );
-
-  // Check date conflict
-  const effectiveDate = applyOption === 'today' 
-    ? new Date().toLocaleDateString('en-CA') 
-    : customDate;
-
-  const { data: conflictData } = (trpc.groupSchedules as any).checkDateConflict.useQuery(
+  const versions = trpc.groupSchedules.listByGroup.useQuery({ groupId: selectedGroupId! }, { enabled: !!selectedGroupId });
+  const editor = trpc.groupSchedules.editorState.useQuery(
     { groupId: selectedGroupId!, effectiveDate },
-    { enabled: !!selectedGroupId && !!effectiveDate }
+    { enabled: !!selectedGroupId && dateReady, refetchInterval: 15_000, refetchIntervalInBackground: false },
   );
-
-  const saveSchedulesMutation = (trpc.groupSchedules as any).saveWeeklySchedules.useMutation({
-    onSuccess: () => {
+  useEffect(() => {
+    if (!editor.data || applyOption !== null) return;
+    setCustomDate(editor.data.startDate);
+    setApplyOption(editor.data.rateHistoryDays.length && today >= editor.data.startDate ? 'today' : 'custom');
+  }, [editor.data, applyOption, today]);
+  const saveSchedulesMutation = trpc.groupSchedules.saveWeeklySchedules.useMutation({
+    onSuccess: async () => {
+      await Promise.all([
+        utils.groupSchedules.listByGroup.invalidate({ groupId: selectedGroupId! }),
+        utils.groupSchedules.editorState.invalidate({ groupId: selectedGroupId! }),
+        utils.liveAttendance.report.invalidate(),
+      ]);
+      setEdits({});
       toast.success('تم حفظ الورديات الأسبوعية بنجاح');
-      refetchSchedules();
     },
-    onError: (error: any) => {
-      toast.error(error.message || 'فشل حفظ الورديات');
+    onError: error => {
+      toast.error(error.message);
+      if (error.data?.code === 'CONFLICT') void versions.refetch();
+      void editor.refetch();
     },
   });
-
-  // Load existing schedules when group is selected
-  useEffect(() => {
-    if (existingSchedules && existingSchedules.length > 0) {
-      const loadedSchedules = DAYS_OF_WEEK.map(day => {
-        const existing = existingSchedules.find((s: any) => s.dayOfWeek === day.id);
-        if (existing) {
-          return {
-            dayOfWeek: day.id,
-            startTime: existing.startTime || '08:00',
-            endTime: existing.endTime || '16:00',
-            requiredHours: Number(existing.requiredHours) || 8,
-            isActive: existing.isActive !== false,
-            dailyRate: existing.dailyRate ? String(existing.dailyRate) : '',
-          };
-        }
-        return {
-          dayOfWeek: day.id,
-          startTime: '08:00',
-          endTime: '16:00',
-          requiredHours: 8,
-          isActive: true,
-          dailyRate: '',
-        };
-      });
-      setSchedules(loadedSchedules);
-      
-      // Check if there's an effective date in existing schedules
-      const firstSchedule = existingSchedules[0];
-      if (firstSchedule?.effectiveDate) {
-        // Show history if there are versioned schedules
-        setShowHistory(true);
-      }
-    }
-  }, [existingSchedules]);
-
-  const handleTimeChange = (dayOfWeek: number, field: 'startTime' | 'endTime', value: string) => {
-    setSchedules(prev =>
-      prev.map(s =>
-        s.dayOfWeek === dayOfWeek ? { ...s, [field]: value } : s
-      )
-    );
-  };
-
-  // ✅ تعديل الراتب اليومي المخصص ليوم معين
-  const handleDailyRateChange = (dayOfWeek: number, value: string) => {
-    setSchedules(prev =>
-      prev.map(s =>
-        s.dayOfWeek === dayOfWeek ? { ...s, dailyRate: value } : s
-      )
-    );
-  };
-
-  const handleActiveToggle = (dayOfWeek: number) => {
-    setSchedules(prev =>
-      prev.map(s =>
-        s.dayOfWeek === dayOfWeek ? { ...s, isActive: !s.isActive } : s
-      )
-    );
-  };
-
-  const handleSaveAll = async () => {
-    if (!selectedGroupId) {
-      toast.error('الرجاء اختيار مجموعة أولاً');
-      return;
-    }
-
-    // Check for conflict
-    if (conflictData) {
-      toast.error(
-        `⛔ لا يمكن تطبيق الجدول من هذا التاريخ\n\nيوجد دفعة رواتب للفترة ${conflictData.periodStart} - ${conflictData.periodEnd} (حالة: ${conflictData.status}).\nلا يمكن تعديل الجدول لتواريخ داخل هذه الفترة.\n\nأقرب تاريخ متاح: ${earliestSafeData?.safeDate || 'غير محدد'}`,
-        { duration: 8000 }
-      );
-      return;
-    }
-
-    await saveSchedulesMutation.mutateAsync({
-      groupId: selectedGroupId,
-      schedules: schedules.map(s => ({
-        dayOfWeek: s.dayOfWeek,
-        startTime: s.startTime,
-        endTime: s.endTime,
-        requiredHours: s.requiredHours,
-        isActive: s.isActive,
-        dailyRate: s.dailyRate || undefined, // ✅ إرسال الراتب اليومي إذا كان محدداً
-      })),
-      effectiveDate: effectiveDate || undefined,
+  const editable = applyOption !== null && dateReady && versions.isSuccess && editor.isSuccess
+    && effectiveDate >= editor.data.startDate && !saveSchedulesMutation.isPending;
+  const existingSchedules = versions.data;
+  // listByGroup orders versions by descending date and id; an undated row is the legacy baseline.
+  const selectedVersions = DAYS_OF_WEEK.map(day => existingSchedules?.find(s =>
+    s.dayOfWeek === day.id && (!s.effectiveDate || s.effectiveDate <= effectiveDate)));
+  const baseline: DaySchedule[] = selectedVersions.map((row, day) => {
+    const rate = editor.data?.rates.find(item => item.dayOfWeek === day);
+    return {
+      dayOfWeek: day,
+      startTime: row?.startTime ?? '08:00',
+      endTime: row?.endTime ?? '16:00',
+      requiredHours: Number(row?.requiredHours ?? 8),
+      isActive: row ? Boolean(row.isActive) : true,
+      dailyRate: (rate ? rate.dailyRate : row?.dailyRate) ?? '',
+    };
+  });
+  const schedules = baseline.map(s => ({ ...s, ...edits[s.dayOfWeek] }));
+  const changeDay = (day: number, changes: Partial<DaySchedule>) =>
+    setEdits(previous => ({ ...previous, [day]: { ...previous[day], ...changes } }));
+  const lockedDays = new Set(editor.data?.locks.map(lock => lock.dayOfWeek));
+  const hasLockedEdit = schedules.some((shift, day) => lockedDays.has(day) && (
+    shift.startTime !== baseline[day].startTime || shift.endTime !== baseline[day].endTime || shift.isActive !== baseline[day].isActive));
+  const handleSaveAll = () => {
+    if (!editable || !selectedGroupId || hasLockedEdit) return;
+    saveSchedulesMutation.mutate({
+      groupId: selectedGroupId, effectiveDate,
+      schedules: schedules.map(s => {
+        const row = selectedVersions[s.dayOfWeek];
+        const expected = row ? { startTime: row.startTime, endTime: row.endTime, requiredHours: Number(row.requiredHours),
+          isActive: Boolean(row.isActive), dailyRate: row.dailyRate } : null;
+        return { ...s, dailyRate: s.dailyRate || undefined, expected, expectedDailyRate: baseline[s.dayOfWeek].dailyRate || null };
+      }),
     });
   };
 
@@ -184,14 +127,10 @@ export default function WeeklyShifts() {
   };
 
   // Group schedules by effective date for history
-  const scheduleHistory = existingSchedules ? 
-    existingSchedules.reduce((acc: any, schedule: any) => {
-      const date = schedule.effectiveDate || 'current';
-      if (!acc[date]) acc[date] = [];
-      acc[date].push(schedule);
-      return acc;
-    }, {}) : {};
-
+  const scheduleHistory: Record<string, NonNullable<typeof existingSchedules>> = {};
+  for (const row of existingSchedules ?? []) {
+    (scheduleHistory[row.effectiveDate ?? ''] ??= []).push(row);
+  }
   const historyDates = Object.keys(scheduleHistory).sort().reverse();
 
   return (
@@ -221,7 +160,8 @@ export default function WeeklyShifts() {
             <Label>المجموعة</Label>
             <Select
               value={selectedGroupId?.toString() || ''}
-              onValueChange={(value) => setSelectedGroupId(Number(value))}
+              disabled={saveSchedulesMutation.isPending}
+              onValueChange={value => { setSelectedGroupId(Number(value)); setApplyOption(null); setEdits({}); setShowHistory(false); }}
             >
               <SelectTrigger>
                 <SelectValue placeholder="اختر مجموعة" />
@@ -251,18 +191,19 @@ export default function WeeklyShifts() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Calendar className="h-5 w-5" />
-                متى تريد تطبيق هذا الجدول الجديد؟
+                تاريخ سريان أوقات الورديات
               </CardTitle>
               <CardDescription>
-                ⚠️ تنبيه: أي تعديل سيؤثر على حساب الرواتب المستقبلية فقط
+                يحدد هذا التاريخ بداية تطبيق تغيير الأوقات وتفعيل أيام العمل.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <RadioGroup value={applyOption} onValueChange={(v: any) => setApplyOption(v)}>
+              <RadioGroup value={applyOption ?? ''} disabled={applyOption === null || saveSchedulesMutation.isPending}
+                onValueChange={value => { setApplyOption(value === 'custom' ? 'custom' : 'today'); setEdits({}); }}>
                 <div className="flex items-center space-x-2 space-x-reverse">
                   <RadioGroupItem value="today" id="today" />
                   <Label htmlFor="today" className="cursor-pointer">
-                    من اليوم ({new Date().toLocaleDateString('ar-SA')})
+                    من اليوم ({displayDate(today)})
                   </Label>
                 </div>
                 <div className="flex items-center space-x-2 space-x-reverse">
@@ -275,49 +216,20 @@ export default function WeeklyShifts() {
 
               {applyOption === 'custom' && (
                 <div className="space-y-2 mr-6">
-                  <Label>التاريخ</Label>
-                  <Input
-                    type="date"
-                    value={customDate}
-                    onChange={(e) => setCustomDate(e.target.value)}
-                  />
-                  <Alert>
-                    <Info className="h-4 w-4" />
-                    <AlertDescription>
-                      يمكنك اختيار أي تاريخ في الماضي أو المستقبل. القيد الوحيد: لا يمكن التعديل على فترات تشملها دفعات رواتب موجودة.
-                      {earliestSafeData && earliestSafeData.safeDate > new Date().toLocaleDateString('en-CA') && (
-                        <span className="block mt-2 font-medium">
-                          ℹ️ آخر دفعة رواتب: {new Date(earliestSafeData.safeDate).toLocaleDateString('ar-SA')}
-                        </span>
-                      )}
-                    </AlertDescription>
-                  </Alert>
+                  <Label htmlFor="weekly-effective-date">تاريخ سريان الأوقات والتفعيل</Label>
+                  <Input id="weekly-effective-date" type="date" value={customDate} min={editor.data?.startDate} max="9999-12-31"
+                    disabled={saveSchedulesMutation.isPending}
+                    onChange={e => { setCustomDate(e.target.value); setEdits({}); }} />
                 </div>
               )}
-
-              {conflictData && (
-                <Alert variant="destructive">
-                  <AlertCircle className="h-4 w-4" />
-                  <AlertTitle>⛔ لا يمكن تطبيق الجدول من هذا التاريخ</AlertTitle>
-                  <AlertDescription>
-                    <p className="mb-2">
-                      يوجد دفعة رواتب للفترة {conflictData.periodStart} - {conflictData.periodEnd} (حالة: {conflictData.status}).
-                    </p>
-                    <p>
-                      أقرب تاريخ متاح: <strong>{earliestSafeData?.safeDate || 'غير محدد'}</strong>
-                    </p>
-                  </AlertDescription>
-                </Alert>
+              {dateReady && editor.data && effectiveDate < editor.data.startDate && (
+                <p role="alert" className="text-sm text-destructive">اختر {displayDate(editor.data.startDate)} أو تاريخًا بعده لحفظ الورديات.</p>
               )}
-
-              {!conflictData && effectiveDate && (
-                <Alert>
-                  <Info className="h-4 w-4" />
-                  <AlertDescription>
-                    ✅ سيتم تطبيق هذه الورديات ابتداءً من {new Date(effectiveDate).toLocaleDateString('ar-SA')}
-                  </AlertDescription>
-                </Alert>
-              )}
+              {(versions.isError || editor.isError) && <Alert variant="destructive">
+                <AlertDescription>تعذّر تحميل الورديات أو مبالغها أو التحقق من قفل دفعات الرواتب.
+                  <Button variant="link" onClick={() => { void versions.refetch(); if (dateReady) void editor.refetch(); }}>إعادة المحاولة</Button>
+                </AlertDescription>
+              </Alert>}
             </CardContent>
           </Card>
 
@@ -328,15 +240,18 @@ export default function WeeklyShifts() {
                 <Clock className="h-5 w-5" />
                 جدول الورديات الأسبوعي
               </CardTitle>
-              <CardDescription>
-                حدد أوقات البداية والنهاية لكل يوم من أيام الأسبوع
-              </CardDescription>
+              {editor.data && <CardDescription>
+                عند الحفظ يُطبّق مبلغ كل يوم على جميع تواريخه المفتوحة من {displayDate(editor.data.startDate)}، بما فيها التواريخ السابقة.
+                تحتفظ الأيام المشمولة بدفعات رواتب بمبالغها. بعد حذف آخر دفعة تغطي اليوم، احفظ مجددًا لتحديث مبلغه.
+              </CardDescription>}
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
                 {DAYS_OF_WEEK.map((day) => {
                   const schedule = schedules.find(s => s.dayOfWeek === day.id)!;
                   const calculatedHours = calculateHours(schedule.startTime, schedule.endTime);
+                  const lock = editor.data?.locks.find(item => item.dayOfWeek === day.id);
+                  const readOnly = !editable || !!lock;
 
                   return (
                     <div
@@ -352,7 +267,8 @@ export default function WeeklyShifts() {
                             <input
                               type="checkbox"
                               checked={schedule.isActive}
-                              onChange={() => handleActiveToggle(day.id)}
+                              aria-label={`تفعيل ${day.name}`} disabled={readOnly}
+                              onChange={e => changeDay(day.id, { isActive: e.target.checked })}
                               className="h-4 w-4"
                             />
                             <span className="text-sm text-muted-foreground">
@@ -366,8 +282,9 @@ export default function WeeklyShifts() {
                           <Input
                             type="time"
                             value={schedule.startTime}
-                            onChange={(e) => handleTimeChange(day.id, 'startTime', e.target.value)}
-                            disabled={!schedule.isActive}
+                            aria-label={`بداية وردية ${day.name}`}
+                            onChange={e => changeDay(day.id, { startTime: e.target.value })}
+                            disabled={readOnly || !schedule.isActive}
                           />
                         </div>
 
@@ -376,8 +293,9 @@ export default function WeeklyShifts() {
                           <Input
                             type="time"
                             value={schedule.endTime}
-                            onChange={(e) => handleTimeChange(day.id, 'endTime', e.target.value)}
-                            disabled={!schedule.isActive}
+                            aria-label={`نهاية وردية ${day.name}`}
+                            onChange={e => changeDay(day.id, { endTime: e.target.value })}
+                            disabled={readOnly || !schedule.isActive}
                           />
                         </div>
 
@@ -392,15 +310,16 @@ export default function WeeklyShifts() {
 
                         {/* ✅ حقل الراتب اليومي المخصص لهذا اليوم */}
                         <div className="space-y-2">
-                          <Label>الراتب اليومي (ريال)</Label>
+                          <Label>مبلغ الوردية (ريال)</Label>
                           <Input
                             type="number"
                             step="0.01"
                             min="0"
                             placeholder="افتراضي"
                             value={schedule.dailyRate}
-                            onChange={(e) => handleDailyRateChange(day.id, e.target.value)}
-                            disabled={!schedule.isActive}
+                            aria-label={`مبلغ وردية ${day.name}`}
+                            onChange={e => changeDay(day.id, { dailyRate: e.target.value })}
+                            disabled={!editable || !schedule.isActive}
                             className={schedule.dailyRate ? 'border-green-500' : ''}
                           />
                         </div>
@@ -412,15 +331,26 @@ export default function WeeklyShifts() {
                           </Badge>
                         </div>
                       </div>
+                      {lock && <p className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                        <LockKeyhole className="h-4 w-4 shrink-0" />
+                        <span>الأوقات والتفعيل مقفلة لأن دفعة <bdi>{lock.batchCode}</bdi> تشمل {displayDate(lock.lockedDate)}.</span>
+                      </p>}
                     </div>
                   );
                 })}
               </div>
 
+              {hasLockedEdit && <Alert className="mt-4">
+                <AlertDescription>أُقفلت أوقات إحدى الورديات أو تفعيلها بعد إنشاء دفعة رواتب.
+                  <Button variant="link" onClick={() => setEdits(previous => Object.fromEntries(
+                    Object.entries(previous).map(([day, edit]) => [day, !lockedDays.has(Number(day)) ? edit
+                      : edit.dailyRate === undefined ? {} : { dailyRate: edit.dailyRate }])))}>تجاهل تعديلات الوقت والتفعيل للأيام المقفلة</Button>
+                </AlertDescription>
+              </Alert>}
               <div className="flex gap-4 mt-6">
                 <Button
                   onClick={handleSaveAll}
-                  disabled={saveSchedulesMutation.isPending || !selectedGroupId || !!conflictData}
+                  disabled={!editable || hasLockedEdit}
                   className="flex-1"
                 >
                   <Save className="h-4 w-4 ml-2" />
@@ -452,31 +382,30 @@ export default function WeeklyShifts() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-4">
-                  {historyDates.map((date, index) => {
+                  {historyDates.map(date => {
                     const schedules = scheduleHistory[date];
-                    const isCurrent = index === 0;
                     
                     return (
-                      <div key={date} className={`p-4 border rounded-lg ${isCurrent ? 'border-primary bg-primary/5' : ''}`}>
+                      <div key={date} className="p-4 border rounded-lg">
                         <div className="flex items-center justify-between mb-3">
                           <div className="flex items-center gap-2">
                             <h3 className="font-semibold">
-                              {date === 'current' ? 'الجدول الحالي' : `جدول من ${new Date(date).toLocaleDateString('ar-SA')}`}
+                              {date ? `تغييرات من ${displayDate(date)}` : 'ورديات بدون تاريخ سريان مسجّل'}
                             </h3>
-                            {isCurrent && <Badge>الحالي</Badge>}
                           </div>
                         </div>
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
                           {DAYS_OF_WEEK.map(day => {
-                            const schedule = schedules.find((s: any) => s.dayOfWeek === day.id);
-                            if (!schedule || !schedule.isActive) return null;
+                            const schedule = schedules.find(s => s.dayOfWeek === day.id);
+                            if (!schedule) return null;
                             
                             return (
                               <div key={day.id} className="flex items-center gap-2">
                                 <span className="font-medium">{day.name}:</span>
                                 <span className="text-muted-foreground">
-                                  {schedule.startTime} - {schedule.endTime}
-                                  {schedule.dailyRate ? ` (راتب: ${schedule.dailyRate} ريال)` : ''}
+                                  {Number(schedule.isActive) === 0 ? 'معطّل' : <>
+                                    {schedule.startTime} - {schedule.endTime} · {schedule.dailyRate == null ? 'افتراضي' : `${schedule.dailyRate} ريال`}
+                                  </>}
                                 </span>
                               </div>
                             );

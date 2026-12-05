@@ -7,13 +7,24 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import type { LiveMovement, LiveWorker } from '../../../server/live-attendance/types';
+import type { LiveMovement, LiveWorker, ShiftDailyRate } from '../../../server/live-attendance/types';
 
 const movementNames: Record<LiveMovement['eventType'], string> = {
   check_in: 'دخول', check_out: 'انصراف', break_out: 'خروج للاستراحة', break_in: 'عودة من الاستراحة',
   overtime_in: 'بداية إضافي', overtime_out: 'نهاية إضافي',
 };
 const clock = new Intl.DateTimeFormat('ar-SA', { timeZone: 'Asia/Riyadh', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+const rateFormat = new Intl.NumberFormat('ar-SA-u-nu-latn', { maximumFractionDigits: 2 });
+const rateLabels = { default: 'افتراضي', inactive: 'اليوم معطّل', unrecorded: 'غير مسجّل', unavailable: 'غير متاح' };
+
+function ShiftRate({ rate }: { rate: ShiftDailyRate }) {
+  return <span className="shrink-0 text-right">
+    <span className="block text-xs text-muted-foreground">مبلغ الوردية اليومي</span>
+    <span className="mt-1 block text-sm font-medium tabular-nums">
+      {rate.status === 'amount' ? <><bdi>{rateFormat.format(Number(rate.amount))}</bdi> ريال</> : rateLabels[rate.status]}
+    </span>
+  </span>;
+}
 
 function todayInRiyadh() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -135,8 +146,9 @@ export default function LiveAttendanceReport() {
           return <Collapsible key={key} open={expanded.includes(key)} onOpenChange={open => setExpanded(previous => open ? [...previous, key] : previous.filter(item => item !== key))} className="rounded-xl border bg-card px-4">
             <CollapsibleTrigger asChild><button type="button" data-live-group-trigger className="group flex w-full items-center justify-between gap-3 rounded-lg py-4 text-right outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <span className="flex min-w-0 flex-1 items-center gap-3"><UsersRound className="size-5 shrink-0 text-muted-foreground" />
-                <span className="break-words text-base font-semibold">{group.name} <span className={group.presentCount ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'}>({group.presentCount})</span></span>
-              </span><span className="shrink-0 text-xs font-normal text-muted-foreground">من {group.workers.length} عامل</span><ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
+                <span className="min-w-0"><span className="break-words text-base font-semibold">{group.name} <span className={group.presentCount ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'}>({group.presentCount})</span></span>
+                  <span className="mt-1 block text-xs font-normal text-muted-foreground">من {group.workers.length} عامل</span></span>
+              </span>{group.shiftRate && <ShiftRate rate={group.shiftRate} />}<ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
             </button></CollapsibleTrigger>
             <CollapsibleContent data-live-group-content><div className="grid gap-3 border-t py-4 md:grid-cols-2">
               {workers.map(worker => <WorkerRow key={worker.id} worker={worker} />)}

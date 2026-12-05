@@ -1,3 +1,4 @@
+import { readActiveShift, scheduleEffectiveBy, scheduleToday } from './dated-schedules';
 import { eq, desc, and, or, like, gte, lt, lte, ne, sql, count } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { getAdministrativeWorkDate } from '../attendance-logic';
@@ -110,25 +111,7 @@ export async function calculateAndSaveDailyFinance(workerId: number, checkOutTim
   let shiftEndTime: string | null = null;
   
   if (effectiveGroupId) {
-    const dayOfWeek = workDate.getDay(); // 0=Sunday, 1=Monday, ..., 6=Saturday (local time)
-    
-    const [schedule] = await db
-      .select()
-      .from(groupSchedules)
-      .where(
-        and(
-          eq(groupSchedules.groupId, effectiveGroupId),
-          eq(groupSchedules.dayOfWeek, dayOfWeek),
-          eq(groupSchedules.isActive, true),
-          or(
-            isNull(groupSchedules.effectiveDate),
-            sql`${groupSchedules.effectiveDate} <= ${workDateStr}`
-          )
-        )
-      )
-      .orderBy(desc(groupSchedules.effectiveDate))
-      .limit(1);
-    
+    const schedule = await readActiveShift(db, effectiveGroupId, workDateStr);
     if (schedule) {
       shiftStartTime = schedule.startTime;
       shiftEndTime = schedule.endTime;
@@ -279,44 +262,6 @@ export async function calculateAndSaveDailyFinance(workerId: number, checkOutTim
   
 }
 
-
-export async function saveWeeklySchedules(
-  groupId: number,
-  schedules: Array<{
-    dayOfWeek: number;
-    startTime: string;
-    endTime: string;
-    requiredHours: number;
-    isActive: boolean;
-    dailyRate?: string; // ✅ المبلغ اليومي المخصص (اختياري)
-  }>,
-  effectiveDate?: string
-) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-
-  const { groupSchedules } = await import('../../drizzle/schema');
-
-  // Delete existing schedules for this group
-  await db.delete(groupSchedules).where(eq(groupSchedules.groupId, groupId));
-
-  // Insert new schedules
-  for (const schedule of schedules) {
-    await db.insert(groupSchedules).values({
-      groupId,
-      dayOfWeek: schedule.dayOfWeek,
-      startTime: schedule.startTime,
-      endTime: schedule.endTime,
-      requiredHours: schedule.requiredHours.toString(),
-      isActive: schedule.isActive,
-      // ✅ حفظ المبلغ اليومي المخصص (NULL إذا لم يتم تحديده)
-      dailyRate: schedule.dailyRate || null,
-      effectiveDate: effectiveDate ? new Date(effectiveDate) : null,
-    });
-  }
-
-  return { success: true, count: schedules.length };
-}
 
 /**
  * Aggregate payroll data for all workers in a cost center for a period
@@ -713,18 +658,16 @@ export async function checkGroupHasSchedules(groupId: number): Promise<boolean> 
   const db = await getDb();
   if (!db) throw new Error('Database not available');
   
-  const schedules = await db
-    .select()
-    .from(groupSchedules)
-    .where(
-      and(
-        eq(groupSchedules.groupId, groupId),
-        eq(groupSchedules.isActive, true)
-      )
-    )
-    .limit(1);
-  
-  return schedules.length > 0;
+  const rows = await db.select({ dayOfWeek: groupSchedules.dayOfWeek, isActive: groupSchedules.isActive })
+    .from(groupSchedules).where(and(eq(groupSchedules.groupId, groupId), scheduleEffectiveBy(scheduleToday())))
+    .orderBy(desc(groupSchedules.effectiveDate), desc(groupSchedules.id));
+  const seen = new Set<number>();
+  for (const row of rows) {
+    if (seen.has(row.dayOfWeek)) continue;
+    seen.add(row.dayOfWeek);
+    if (row.isActive) return true;
+  }
+  return false;
 }
 
 /**
@@ -750,118 +693,6 @@ export async function getGroupsWithoutSchedules() {
   }
   
   return groupsWithoutSchedules;
-}
-
-
-/**
- * Check if a schedule effective date conflicts with existing payroll batches
- * Returns the conflicting batch if found, null otherwise
- */
-export async function checkScheduleDateConflict(
-  groupId: number,
-  effectiveDate: string
-): Promise<{ batchCode: string; periodStart: string; periodEnd: string; status: string } | null> {
-  const db = await getDb();
-  if (!db) throw new Error('Database not available');
-  
-  const { payrollBatches, payrollBatchItems, workers } = await import('../../drizzle/schema');
-  
-  // Get all workers in this group
-  const groupWorkers = await db
-    .select({ id: workers.id })
-    .from(workers)
-    .where(eq(workers.groupId, groupId));
-  
-  if (groupWorkers.length === 0) {
-    return null; // No workers in group, no conflict
-  }
-  
-  const workerIds = groupWorkers.map(w => w.id);
-  
-  // Find payroll batches that:
-  // 1. Include workers from this group
-  // 2. Have a period that includes or overlaps with the effective date
-  const batches = await db
-    .select({
-      batchCode: payrollBatches.batchCode,
-      periodStart: payrollBatches.periodStart,
-      periodEnd: payrollBatches.periodEnd,
-      status: payrollBatches.status,
-    })
-    .from(payrollBatches)
-    .innerJoin(
-      payrollBatchItems,
-      eq(payrollBatches.id, payrollBatchItems.batchId)
-    )
-    .where(
-      and(
-        sql`${payrollBatchItems.workerId} IN (${sql.join(workerIds.map(id => sql`${id}`), sql`, `)})`,
-        sql`${payrollBatches.periodStart} <= ${effectiveDate}`,
-        sql`${payrollBatches.periodEnd} >= ${effectiveDate}`
-      )
-    )
-    .limit(1);
-  
-  if (batches.length > 0) {
-    const batch = batches[0];
-    return {
-      batchCode: batch.batchCode,
-      periodStart: batch.periodStart instanceof Date ? batch.periodStart.toLocaleDateString('en-CA') : batch.periodStart,
-      periodEnd: batch.periodEnd instanceof Date ? batch.periodEnd.toLocaleDateString('en-CA') : batch.periodEnd,
-      status: batch.status || 'draft'
-    };
-  }
-  
-  return null;
-}
-
-/**
- * Get the earliest safe effective date for a group (after all existing payroll batches)
- */
-export async function getEarliestSafeEffectiveDate(groupId: number): Promise<string> {
-  const db = await getDb();
-  if (!db) throw new Error('Database not available');
-  
-  const { payrollBatches, payrollBatchItems, workers } = await import('../../drizzle/schema');
-  
-  // Get all workers in this group
-  const groupWorkers = await db
-    .select({ id: workers.id })
-    .from(workers)
-    .where(eq(workers.groupId, groupId));
-  
-  if (groupWorkers.length === 0) {
-    // No workers, today is safe
-    return new Date().toLocaleDateString('en-CA');
-  }
-  
-  const workerIds = groupWorkers.map(w => w.id);
-  
-  // Find the latest payroll batch end date for this group's workers
-  const [latestBatch] = await db
-    .select({
-      periodEnd: payrollBatches.periodEnd,
-    })
-    .from(payrollBatches)
-    .innerJoin(
-      payrollBatchItems,
-      eq(payrollBatches.id, payrollBatchItems.batchId)
-    )
-    .where(
-      sql`${payrollBatchItems.workerId} IN (${sql.join(workerIds.map(id => sql`${id}`), sql`, `)})`
-    )
-    .orderBy(desc(payrollBatches.periodEnd))
-    .limit(1);
-  
-  if (!latestBatch) {
-    // No batches found, today is safe
-    return new Date().toLocaleDateString('en-CA');
-  }
-  
-  // Return the day after the latest batch end date
-  const safeDate = new Date(latestBatch.periodEnd);
-  safeDate.setDate(safeDate.getDate() + 1);
-  return safeDate.toLocaleDateString('en-CA');
 }
 
 

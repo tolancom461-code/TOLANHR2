@@ -23,7 +23,7 @@ export function buildLiveAttendanceReport(date: string, snapshot: LiveAttendance
   const workers = new Map<number, LiveWorker>();
   for (const worker of snapshot.workers) {
     const groupId = worker.groupId !== null && groups.has(worker.groupId) ? worker.groupId : null;
-    if (!groups.has(groupId)) groups.set(null, { id: null, name: 'بدون مجموعة', presentCount: 0, workers: [] });
+    if (!groups.has(groupId)) groups.set(null, { id: null, name: 'بدون مجموعة', shiftRate: null, presentCount: 0, workers: [] });
     const item: LiveWorker = { id: worker.id, code: worker.code, name: worker.name, status: worker.status, present: false, movements: [] };
     workers.set(item.id, item);
     groups.get(groupId)!.workers.push(item);

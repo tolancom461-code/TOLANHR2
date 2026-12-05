@@ -16,16 +16,26 @@ export interface LiveWorker {
   movements: LiveMovement[];
 }
 
+export type ShiftDailyRate =
+  | { status: 'amount'; amount: string }
+  | { status: 'default' | 'inactive' | 'unrecorded' | 'unavailable' };
+
+interface LiveGroup {
+  id: number;
+  name: string;
+  shiftRate: ShiftDailyRate;
+}
+
 export interface LiveAttendanceReport {
   date: string;
   generatedAtUtc: string;
   directoryAvailable: boolean;
   summary: { groups: number; workers: number; present: number; movements: number; unmatchedMovements: number };
-  groups: Array<{ id: number | null; name: string; workers: LiveWorker[]; presentCount: number }>;
+  groups: Array<{ id: number | null; name: string; shiftRate: ShiftDailyRate | null; workers: LiveWorker[]; presentCount: number }>;
 }
 
 export interface LiveAttendanceSnapshot {
-  groups: Array<{ id: number; name: string }>;
+  groups: LiveGroup[];
   workers: Array<{ id: number; code: string; name: string; status: string; groupId: number | null }>;
   movements: Array<LiveMovement & { workerId: number | null }>;
   directoryAvailable: boolean;

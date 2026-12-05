@@ -88,6 +88,19 @@ try {
   assert.equal(report.groups.find(g => g.id === 6)!.presentCount, 0); checks++;
   assert.equal(report.groups.find(g => g.id === null)!.workers.length, 1); checks++;
   assert.deepEqual(await digest(), before); checks++;
+  assert.deepEqual(report.groups.find(g => g.id === 4)!.shiftRate, { status: 'unavailable' }); checks++;
+  await admin.query(`CREATE TABLE group_schedule_rate_history (
+    group_id INT NOT NULL, day_of_week INT NOT NULL, effective_date DATE NOT NULL, daily_rate DECIMAL(10,2), is_active TINYINT NOT NULL,
+    PRIMARY KEY (group_id, day_of_week, effective_date))`);
+  await admin.query(`INSERT INTO group_schedule_rate_history VALUES
+    (4,0,'2026-11-02',100,1),(4,6,'2026-11-02',95,1),(4,6,'2026-12-05',120,1),(4,6,'2026-12-19',130,0),
+    (5,0,'2026-11-29',NULL,1),(6,6,'2026-12-05',0,1)`);
+  const ratesOn = async (date: string) => (await store.read(date)).groups.map(g => g.shiftRate);
+  assert.deepEqual(await ratesOn('2026-11-29'), [{ status: 'amount', amount: '100.00' }, { status: 'default' }, { status: 'unrecorded' }]); checks++;
+  assert.deepEqual((await ratesOn('2026-11-28'))[0], { status: 'amount', amount: '95.00' }); checks++;
+  assert.deepEqual(await ratesOn('2026-12-05'), [{ status: 'amount', amount: '120.00' }, { status: 'unrecorded' }, { status: 'amount', amount: '0.00' }]); checks++;
+  assert.deepEqual((await ratesOn('2026-12-19'))[0], { status: 'inactive' }); checks++;
+  assert.deepEqual((await ratesOn('2026-11-01'))[0], { status: 'unrecorded' }); checks++;
   await admin.query('DROP TABLE attendance_biometric_worker_links'); // Owned synthetic fixture only.
   const degraded = buildLiveAttendanceReport('2026-12-01', await store.read('2026-12-01'));
   assert.equal(degraded.directoryAvailable, false); checks++;

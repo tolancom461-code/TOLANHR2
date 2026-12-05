@@ -1,3 +1,4 @@
+import { scheduleEffectiveBy } from './dated-schedules';
 import { eq, desc, and, or, like, gte, lt, lte, ne, sql, count } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { getAdministrativeWorkDate } from '../attendance-logic';
@@ -142,7 +143,7 @@ export async function getLateWorkers(workDateStr: string, groupId?: number, cost
   if (!db) return [];
 
   // Use administrative work_date (5 AM boundary) instead of calendar date
-  const dayOfWeek = new Date(workDateStr).getDay(); // 0=Sunday
+  const dayOfWeek = new Date(workDateStr + 'T00:00:00Z').getUTCDay(); // 0=Sunday
 
   // Get all check-in events for this administrative date
   const checkIns = await db
@@ -201,13 +202,13 @@ export async function getLateWorkers(workDateStr: string, groupId?: number, cost
       .where(and(
         inArray(groupSchedules.groupId, groupIds),
         eq(groupSchedules.dayOfWeek, dayOfWeek),
-        eq(groupSchedules.isActive, true)
-      ));
+        scheduleEffectiveBy(workDateStr)
+      )).orderBy(desc(groupSchedules.effectiveDate), desc(groupSchedules.id));
   }
 
-  const scheduleMap = new Map<number, string>();
+  const scheduleMap = new Map<number, string | null>();
   for (const s of schedules) {
-    scheduleMap.set(s.groupId, s.startTime);
+    if (!scheduleMap.has(s.groupId)) scheduleMap.set(s.groupId, s.isActive ? s.startTime : null);
   }
 
   // Filter late workers

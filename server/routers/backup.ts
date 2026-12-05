@@ -48,6 +48,7 @@ export const backupRouter = router({
           operational_flags: 'البلاغات التشغيلية', temporary_assignments: 'الانتدابات المؤقتة',
           audit_log: 'سجل التدقيق', pay_overrides: 'التجاوزات المالية',
           group_schedules: 'جداول المجموعات', worker_daily_finance: 'المالية اليومية',
+          group_schedule_rate_history: 'مبالغ الورديات المؤرخة', payroll_batch_groups: 'مجموعات دفعات الرواتب',
           payroll_batch_notes: 'ملاحظات الرواتب', payroll_batch_corrections: 'تصحيحات الرواتب',
           work_days: 'أيام العمل', deduction_rules: 'قواعد الخصم',
           user_cost_centers: 'مراكز تكلفة المستخدمين',

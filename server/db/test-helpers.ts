@@ -33,7 +33,6 @@ import type { Worker as DbWorker } from "../../drizzle/schema";
 import { ENV } from '../_core/env';
 import { getDb } from './connection';
 import { createGroup } from './groups';
-import { saveWeeklySchedules } from './auto-finance';
 
 // ============================================
 // Helper Functions for Testing

@@ -33,8 +33,11 @@ import type { Worker as DbWorker } from "../../drizzle/schema";
 import { ENV } from '../_core/env';
 import { configureAttendanceTimeSession } from './attendance-time-session';
 import { currentSourceAttendanceDatabase } from './source-execution-context';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 let _db: ReturnType<typeof drizzle> | null = null;
+type PayrollTransaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
+const payrollTransaction = new AsyncLocalStorage<PayrollTransaction>();
 let _rawConnection: any = null;
 
 // ============================================
@@ -207,8 +210,8 @@ export function getExpandedDateRange(dateStr: string): { startOfDay: Date; endOf
 }
 
 export async function getDb() {
-  const sourceDatabase = currentSourceAttendanceDatabase();
-  if (sourceDatabase) return sourceDatabase as unknown as NonNullable<typeof _db>;
+  const scopedDatabase = currentSourceAttendanceDatabase() ?? payrollTransaction.getStore();
+  if (scopedDatabase) return scopedDatabase as unknown as NonNullable<typeof _db>;
   if (!_db && process.env.DATABASE_URL) {
     try {
       // Configure connection pool with limits to prevent resource exhaustion
@@ -235,6 +238,14 @@ export async function getDb() {
 }
 
 export type DatabaseReadExecutor = Pick<NonNullable<Awaited<ReturnType<typeof getDb>>>, 'select'>;
+
+/** Keep payroll reads, financial helpers and group locks on the same transaction. */
+export async function withPayrollTransaction<T>(operation: () => Promise<T>): Promise<T> {
+  if (currentSourceAttendanceDatabase() || payrollTransaction.getStore()) return operation();
+  const db = await getDb();
+  if (!db) throw new Error('Database not available');
+  return db.transaction(tx => payrollTransaction.run(tx, operation), { isolationLevel: 'read committed' });
+}
 
 // Get raw MySQL connection for direct queries
 export async function getRawConnection() {

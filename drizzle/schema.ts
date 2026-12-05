@@ -483,6 +483,16 @@ export const groupSchedules = mysqlTable("group_schedules", {
 	index("idx_group_day").on(table.groupId, table.dayOfWeek),
 ]);
 
+export const groupScheduleRateHistory = mysqlTable("group_schedule_rate_history", {
+	groupId: int("group_id").notNull().references(() => groups.id, { onDelete: "cascade", onUpdate: "cascade" }),
+	dayOfWeek: int("day_of_week").notNull(),
+	effectiveDate: date("effective_date", { mode: "string" }).notNull(),
+	dailyRate: decimal("daily_rate", { precision: 10, scale: 2 }),
+	isActive: tinyint("is_active").notNull(),
+}, (table) => [
+	primaryKey({ columns: [table.groupId, table.dayOfWeek, table.effectiveDate] }),
+]);
+
 export const payrollBatchSequences = mysqlTable("payroll_batch_sequences", {
 	year: int().notNull(),
 	counter: int().default(0).notNull(),
@@ -863,6 +873,14 @@ export const payrollBatches = mysqlTable("payroll_batches", {
 },
 (table) => [
 	index("payroll_batches_batch_code_unique").on(table.batchCode),
+]);
+
+export const payrollBatchGroups = mysqlTable("payroll_batch_groups", {
+	batchId: int("batch_id").notNull().references(() => payrollBatches.id, { onDelete: "cascade", onUpdate: "cascade" }),
+	groupId: int("group_id").notNull().references(() => groups.id, { onDelete: "restrict", onUpdate: "cascade" }),
+}, (table) => [
+	primaryKey({ columns: [table.batchId, table.groupId] }),
+	index("idx_payroll_batch_groups_group").on(table.groupId, table.batchId),
 ]);
 
 export const permissions = mysqlTable("permissions", {

@@ -12,6 +12,7 @@ import {
   workerDailyFinance,
   payOverrides,
   payrollBatches,
+  payrollBatchGroups,
   payrollBatchItems,
   payrollBatchNotes,
   payrollBatchCorrections,
@@ -33,7 +34,8 @@ import { getRoleLabel } from '../permissions';
 import { inArray, isNull, isNotNull, between } from "drizzle-orm";
 import type { Worker as DbWorker } from "../../drizzle/schema";
 import { ENV } from '../_core/env';
-import { getDb } from './connection';
+import { getDb, withPayrollTransaction } from './connection';
+import { lockGroupsForNewPayrollBatch, lockPayrollGroups, recordPayrollBatchGroups } from './payroll-batch-groups';
 import { runWithSourcePayrollGate, shouldUseSourcePayrollGate } from '../attendance-source-promotion/payroll-gate';
 import { processAttendanceToFinance } from './daily-finance';
 import { getApprovedUnpostedDeductionsForPeriod, markDeductionsAsPosted, addDeductionReasonNotes } from './deductions';
@@ -61,7 +63,7 @@ async function getNextBatchSequence(year: number): Promise<number> {
 
   await db.execute(sql`
     INSERT INTO payroll_batch_sequences (year, counter)
-    VALUES (${year}, 1)
+    VALUES (${year}, LAST_INSERT_ID(1))
     ON DUPLICATE KEY UPDATE counter = LAST_INSERT_ID(counter + 1)
   `);
 
@@ -70,7 +72,7 @@ async function getNextBatchSequence(year: number): Promise<number> {
   return Number(rows[0].seq);
 }
 
-export async function createPayrollBatch(params: {
+type NewPayrollBatch = {
   periodStart: string;
   periodEnd: string;
   groupId?: number | null;
@@ -87,10 +89,27 @@ export async function createPayrollBatch(params: {
     daysWorked?: number;
     notes?: string;
   }>;
-}): Promise<{ batchId: number; batchCode: string }> {
-  if (shouldUseSourcePayrollGate()) return runWithSourcePayrollGate(() => createPayrollBatch(params));
+};
+
+export async function createPayrollBatch(params: NewPayrollBatch): Promise<{ batchId: number; batchCode: string }> {
+  const create = () => withPayrollTransaction(() => persistPayrollBatch(params));
+  const { batchId, batchCode, workerCount } = shouldUseSourcePayrollGate() ? await runWithSourcePayrollGate(create) : await create();
+  const db = await getDb();
+  const creatorLabel = await getActorLabel(db, params.createdBy);
+  await sendNotificationToRoles({
+    roles: ADMIN_OWNER_ROLES,
+    title: "📝 تم إنشاء دفعة رواتب جديدة",
+    message: `أنشأ ${creatorLabel} دفعة رواتب جديدة برقم ${batchCode} للفترة من ${params.periodStart} إلى ${params.periodEnd} (${workerCount} عامل) — بانتظار الإرسال للمحاسب.`,
+    type: 'info',
+    link: `/payroll/batches/${batchId}`,
+  });
+  return { batchId, batchCode };
+}
+
+async function persistPayrollBatch(params: NewPayrollBatch) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
+  const scopeIds = await lockGroupsForNewPayrollBatch(db, params);
 
   // 🧹 تنظيف تلقائي للسجلات اليتيمة قبل إنشاء الدفعة
   try {
@@ -398,6 +417,15 @@ export async function createPayrollBatch(params: {
     };
   });
 
+  if (!params.groupId && !params.costCenterId) {
+    // Recalculation can resolve an operational transfer absent from older finance rows.
+    const additionalGroups = new Set<number>();
+    for (const item of batchItems) {
+      if (item.groupId !== null && !scopeIds.includes(item.groupId)) additionalGroups.add(item.groupId);
+    }
+    scopeIds.push(...await lockPayrollGroups(db, Array.from(additionalGroups)));
+  }
+
   // Calculate batch totals
   const totalAmount = batchItems.reduce((sum, item) => sum + parseFloat(item.baseAmount), 0);
   const totalDeductions = batchItems.reduce((sum, item) => sum + parseFloat(item.totalDeductions), 0);
@@ -427,6 +455,7 @@ export async function createPayrollBatch(params: {
   if (!batchId) {
     throw new Error('Failed to get batch ID after insert');
   }
+  await recordPayrollBatchGroups(db, batchId, scopeIds);
 
   for (const item of batchItems) {
     const itemToInsert = {
@@ -459,17 +488,7 @@ export async function createPayrollBatch(params: {
     });
   }
 
-  // 🔔 إشعار الأدمن والإدارة العليا فور إنشاء الدفعة كمسودة
-  const creatorLabel = await getActorLabel(db, params.createdBy);
-  await sendNotificationToRoles({
-    roles: ADMIN_OWNER_ROLES,
-    title: "📝 تم إنشاء دفعة رواتب جديدة",
-    message: `أنشأ ${creatorLabel} دفعة رواتب جديدة برقم ${finalBatchCode} للفترة من ${params.periodStart} إلى ${params.periodEnd} (${batchItems.length} عامل) — بانتظار الإرسال للمحاسب.`,
-    type: 'info',
-    link: `/payroll/batches/${batchId}`,
-  });
-
-  return { batchId, batchCode: finalBatchCode };
+  return { batchId, batchCode: finalBatchCode, workerCount: batchItems.length };
 }
 
 /**
@@ -1371,13 +1390,20 @@ let batches = await query;
  * Delete batch (DRAFT only)
  */
 export async function deleteBatch(batchId: number, forceDelete: boolean = false) {
+  return withPayrollTransaction(() => deletePayrollBatchRecords(batchId, forceDelete));
+}
+
+async function deletePayrollBatchRecords(batchId: number, forceDelete: boolean) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
+  const scope = await db.select({ groupId: payrollBatchGroups.groupId }).from(payrollBatchGroups)
+    .where(eq(payrollBatchGroups.batchId, batchId));
+  await lockPayrollGroups(db, scope.map(row => row.groupId));
 
   const [batch] = await db
     .select()
     .from(payrollBatches)
-    .where(eq(payrollBatches.id, batchId));
+    .where(eq(payrollBatches.id, batchId)).for('update');
 
   if (!batch) {
     throw new Error("Batch not found");

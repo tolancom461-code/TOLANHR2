@@ -1,4 +1,4 @@
-import { eq, desc, and, or, like, gte, lt, lte, ne, sql, count } from "drizzle-orm";
+import { eq, desc, and, or, like, gte, lt, lte, ne, sql, count, getTableColumns } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { getAdministrativeWorkDate } from '../attendance-logic';
 import { 
@@ -6,6 +6,8 @@ import {
   costCenters,
   groups, Group, InsertGroup,
   groupSchedules,
+  groupScheduleRateHistory,
+  payrollBatchGroups,
   workers, InsertWorker,
   attendanceEvents,
   workDays,
@@ -58,6 +60,8 @@ export async function getBackupTableInfo() {
     { name: 'audit_log', label: 'سجل التدقيق', table: auditLog },
     { name: 'pay_overrides', label: 'التجاوزات المالية', table: payOverrides },
     { name: 'group_schedules', label: 'جداول المجموعات', table: groupSchedules },
+    { name: 'group_schedule_rate_history', label: 'مبالغ الورديات المؤرخة', table: groupScheduleRateHistory },
+    { name: 'payroll_batch_groups', label: 'مجموعات دفعات الرواتب', table: payrollBatchGroups },
     { name: 'worker_daily_finance', label: 'المالية اليومية', table: workerDailyFinance },
     { name: 'user_cost_centers', label: 'صلاحيات مراكز التشغيل', table: userCostCenters },
     { name: 'user_operation_groups', label: 'صلاحيات مجموعات التشغيل', table: userOperationGroups },
@@ -92,6 +96,7 @@ export async function exportTablesData(tableNames: string[]) {
     payroll_batch_items: payrollBatchItems, operational_flags: operationalFlags,
     temporary_assignments: temporaryAssignments, audit_log: auditLog,
     pay_overrides: payOverrides, group_schedules: groupSchedules,
+    group_schedule_rate_history: groupScheduleRateHistory, payroll_batch_groups: payrollBatchGroups,
     worker_daily_finance: workerDailyFinance, payroll_batch_notes: payrollBatchNotes,
     payroll_batch_corrections: payrollBatchCorrections, work_days: workDays,
     cost_centers: costCenters, deduction_rules: deductionRules,
@@ -126,12 +131,14 @@ export async function exportFullSqlDump() {
     { name: 'users', table: users },
     { name: 'groups', table: groups },
     { name: 'group_schedules', table: groupSchedules },
+    { name: 'group_schedule_rate_history', table: groupScheduleRateHistory },
     { name: 'workers', table: workers },
     { name: 'attendance_events', table: attendanceEvents },
     { name: 'work_days', table: workDays },
     { name: 'worker_daily_finance', table: workerDailyFinance },
     { name: 'pay_overrides', table: payOverrides },
     { name: 'payroll_batches', table: payrollBatches },
+    { name: 'payroll_batch_groups', table: payrollBatchGroups },
     { name: 'payroll_batch_items', table: payrollBatchItems },
     { name: 'payroll_batch_notes', table: payrollBatchNotes },
     { name: 'payroll_batch_corrections', table: payrollBatchCorrections },
@@ -152,6 +159,7 @@ export async function exportFullSqlDump() {
       sqlDump += `-- Table: ${t.name}\n`;
       sqlDump += `-- Rows: ${rows.length}\n`;
       
+      const sqlNames = Object.fromEntries(Object.entries(getTableColumns(t.table)).map(([key, column]) => [key, column.name]));
       for (const row of rows) {
         const columns = Object.keys(row);
         const values = columns.map(col => {
@@ -162,7 +170,7 @@ export async function exportFullSqlDump() {
           if (typeof val === 'boolean') return val ? '1' : '0';
           return `'${String(val).replace(/'/g, "''")}'`;
         });
-        sqlDump += `INSERT INTO \`${t.name}\` (${columns.map(c => `\`${c}\``).join(', ')}) VALUES (${values.join(', ')});\n`;
+        sqlDump += `INSERT INTO \`${t.name}\` (${columns.map(c => `\`${sqlNames[c]}\``).join(', ')}) VALUES (${values.join(', ')});\n`;
       }
       sqlDump += '\n';
     } catch {

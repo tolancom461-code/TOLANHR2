@@ -31,7 +31,9 @@ import { getRoleLabel } from '../permissions';
 import { inArray, isNull, isNotNull, between } from "drizzle-orm";
 import type { Worker as DbWorker } from "../../drizzle/schema";
 import { ENV } from '../_core/env';
-import { getDb } from './connection';
+import { getDb, withPayrollTransaction } from './connection';
+import { extendPayrollBatchGroups, lockPayrollGroups } from './payroll-batch-groups';
+import { getEffectiveGroupForWorkerOnDate } from './recalculation';
 import { calculateDailyFinanceFromAttendance, processAttendanceToFinance } from './daily-finance';
 import { createTemporaryAssignment } from './temporary-assignments';
 
@@ -174,25 +176,33 @@ export async function getAbsentWorkersForBatch(
 // إضافة عامل جديد للدفعة مع بصماته
 // ============================================
 
-export async function addWorkerToBatch(params: {
+type AddBatchWorker = {
   batchId: number;
   workerId: number;
   workDate: string;
   checkInTime: string;
   checkOutTime: string;
   addedBy: number;
-}) {
+};
+
+export async function addWorkerToBatch(params: AddBatchWorker) {
+  return withPayrollTransaction(() => insertBatchWorker(params));
+}
+
+async function insertBatchWorker(params: AddBatchWorker) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
 
   const { attendanceEvents, payrollBatchItems, payrollBatches, workers } = await import('../../drizzle/schema');
 
-  const [batch] = await db.select().from(payrollBatches).where(eq(payrollBatches.id, params.batchId)).limit(1);
-  if (!batch) throw new Error("الدفعة غير موجودة");
-  if (batch.status !== 'draft') throw new Error("لا يمكن التعديل إلا في مسودة الدفعة");
-
   const [worker] = await db.select().from(workers).where(eq(workers.id, params.workerId)).limit(1);
   if (!worker) throw new Error("العامل غير موجود");
+  const effectiveGroupId = await getEffectiveGroupForWorkerOnDate(worker.id, params.workDate, db);
+  const groupIds = await lockPayrollGroups(db, [worker.groupId, effectiveGroupId].filter((id): id is number => id !== null));
+  const [batch] = await db.select().from(payrollBatches).where(eq(payrollBatches.id, params.batchId)).limit(1).for('update');
+  if (!batch) throw new Error("الدفعة غير موجودة");
+  if (batch.status !== 'draft') throw new Error("لا يمكن التعديل إلا في مسودة الدفعة");
+  await extendPayrollBatchGroups(db, batch.id, groupIds);
 
   // إضافة بصمة الحضور
   await db.insert(attendanceEvents).values({
@@ -326,20 +336,27 @@ export async function getPresentWorkersForGroupOnDate(
  * ثم تضيف العامل كبند ضمن الدفعة الهدف تحت المجموعة المختارة.
  * أجر ذلك اليوم في مركزه الأصلي يُستبعد تلقائياً لاحقاً عبر منطق effective_group_id الموجود.
  */
-export async function addWorkerFromOtherGroup(params: {
+type TransferBatchWorker = {
   batchId: number;
   targetGroupId: number;
   workerId: number;
   workDate: string;
   addedBy: number;
-}) {
+};
+
+export async function addWorkerFromOtherGroup(params: TransferBatchWorker) {
+  return withPayrollTransaction(() => insertTransferredBatchWorker(params));
+}
+
+async function insertTransferredBatchWorker(params: TransferBatchWorker) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
 
   const { payrollBatches, payrollBatchItems, groups, workers } = await import('../../drizzle/schema');
 
   // 1. الدفعة الهدف يجب أن تكون مسودة
-  const [batch] = await db.select().from(payrollBatches).where(eq(payrollBatches.id, params.batchId)).limit(1);
+  const groupIds = await lockPayrollGroups(db, [params.targetGroupId]);
+  const [batch] = await db.select().from(payrollBatches).where(eq(payrollBatches.id, params.batchId)).limit(1).for('update');
   if (!batch) throw new Error("الدفعة غير موجودة");
   if (batch.status !== 'draft') throw new Error("لا يمكن التعديل إلا في مسودة الدفعة");
 
@@ -351,6 +368,7 @@ export async function addWorkerFromOtherGroup(params: {
   const [targetGroup] = await db.select().from(groups).where(eq(groups.id, params.targetGroupId)).limit(1);
   if (!targetGroup) throw new Error("المجموعة الهدف غير موجودة");
   if (!targetGroup.costCenterId) throw new Error("المجموعة الهدف غير مرتبطة بمركز تكلفة");
+  await extendPayrollBatchGroups(db, batch.id, groupIds);
 
   // 4. فحص التعارض: هل العامل موجود بالفعل ضمن دفعة أخرى (غير مرفوضة) تغطي هذا التاريخ؟
   const conflictingBatches = await db
