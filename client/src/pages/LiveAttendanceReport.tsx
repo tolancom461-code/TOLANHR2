@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, AlertCircle, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Fingerprint, Loader2, QrCode, RefreshCw, Search, UsersRound } from 'lucide-react';
+import { Activity, AlertCircle, ChevronDown, ChevronLeft, ChevronRight, Fingerprint, Loader2, QrCode, RefreshCw, Search, UsersRound } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/_core/hooks/useAuth';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -52,7 +52,7 @@ function ReportTotals({ data }: { data: LiveReport }) {
   }
   return <section aria-labelledby="live-report-totals" className="space-y-3">
     <h2 id="live-report-totals" className="text-base font-semibold">الإجماليات</h2>
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <div className="grid grid-cols-2 gap-3">
       <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4">
         <p className="text-xs text-muted-foreground">إجمالي الحاضرين</p>
         <p className="mt-2 text-3xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{data.summary.present}</p>
@@ -64,8 +64,6 @@ function ReportTotals({ data }: { data: LiveReport }) {
         </p>
         {missingAmountCount > 0 && <p className="mt-2 text-xs text-muted-foreground">حاضرون لم يتحدد لهم مبلغ: <bdi>{missingAmountCount}</bdi></p>}
       </CardContent></Card>
-      <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4"><p className="text-xs text-muted-foreground">إجمالي العمال</p><p className="mt-2 text-3xl font-bold tabular-nums">{data.summary.workers}</p></CardContent></Card>
-      <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4"><p className="text-xs text-muted-foreground">المجموعات</p><p className="mt-2 text-3xl font-bold tabular-nums">{data.summary.groups}</p></CardContent></Card>
     </div>
   </section>;
 }
@@ -150,7 +148,7 @@ export default function LiveAttendanceReport() {
   const [date, setDate] = useState(today);
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<string[]>([]);
-  const [presentOnly, setPresentOnly] = useState(false);
+  const [presentOnly, setPresentOnly] = useState(true);
   const [editingRate, setEditingRate] = useState<WorkerRateEdit | null>(null);
   const canManageRates = ['admin_affairs', 'super_admin'].some(role => role === user?.role);
   const saveWorkerRate = trpc.liveAttendance.saveWorkerRate.useMutation({
@@ -192,9 +190,7 @@ export default function LiveAttendanceReport() {
 
   return <div dir="rtl" className="mx-auto w-full max-w-6xl space-y-5 p-4 md:p-6">
     <header className="flex flex-wrap items-start justify-between gap-4">
-      <div><div className="flex items-center gap-2"><Activity className="size-6 text-primary" /><h1 className="text-xl font-bold sm:text-2xl">تقرير الحضور المباشر</h1></div>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">يُحتسب العامل حاضرًا عند تسجيل أي حركة بالبصمة أو QR خلال اليوم الوظيفي المختار، مرة واحدة مهما تعددت حركاته.</p>
-      </div>
+      <div className="flex items-center gap-2"><Activity className="size-6 text-primary" /><h1 className="text-xl font-bold sm:text-2xl">تقرير الحضور المباشر</h1></div>
       <Button variant="outline" disabled={!dateIsValid || report.isFetching} onClick={() => void report.refetch()}>
         <RefreshCw className={`size-4 ${report.isFetching ? 'animate-spin' : ''}`} />تحديث
       </Button>
@@ -211,10 +207,6 @@ export default function LiveAttendanceReport() {
         <div className="flex-1 space-y-2"><Label htmlFor="live-attendance-search">المجموعة</Label><div className="relative">
           <Search className="absolute right-3 top-2.5 size-4 text-muted-foreground" /><Input id="live-attendance-search" className="pr-9" placeholder="ابحث عن مجموعة" value={search} onChange={event => setSearch(event.target.value)} />
         </div></div>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground">
-        <span className="flex items-center gap-1.5"><CalendarDays className="size-3.5" />حسب اليوم الوظيفي المعتمد في البرنامج بتوقيت الرياض</span>
-        <span role="status">{report.isFetching ? 'جارٍ تحديث التقرير…' : data ? <>آخر تحديث: <Time value={data.generatedAtUtc} /> · تحديث تلقائي كل 15 ثانية</> : 'تحديث تلقائي كل 15 ثانية'}</span>
       </div>
     </CardContent></Card>
 
