@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from 'sonner';
-import type { LiveMovement, LiveWorker, ShiftDailyRate } from '../../../server/live-attendance/types';
+import type { LiveAttendanceReport as LiveReport, LiveMovement, LiveWorker, ShiftDailyRate } from '../../../server/live-attendance/types';
 
 const movementNames: Record<LiveMovement['eventType'], string> = {
   check_in: 'دخول', check_out: 'انصراف', break_out: 'خروج للاستراحة', break_in: 'عودة من الاستراحة',
@@ -38,6 +38,36 @@ function GroupAttendanceTotal({ rate }: { rate: ShiftDailyRate | null }) {
         : rate ? rateLabels[rate.status] : rateLabels.unrecorded}
     </span>
   </span>;
+}
+
+function ReportTotals({ data }: { data: LiveReport }) {
+  let totalCents = 0;
+  let missingAmountCount = 0;
+  for (const group of data.groups) {
+    for (const worker of group.workers) {
+      if (!worker.present) continue;
+      if (worker.dailyRate?.status === 'amount') totalCents += Math.round(Number(worker.dailyRate.amount) * 100);
+      else missingAmountCount++;
+    }
+  }
+  return <section aria-labelledby="live-report-totals" className="space-y-3">
+    <h2 id="live-report-totals" className="text-base font-semibold">الإجماليات</h2>
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4">
+        <p className="text-xs text-muted-foreground">إجمالي الحاضرين</p>
+        <p className="mt-2 text-3xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{data.summary.present}</p>
+      </CardContent></Card>
+      <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4">
+        <p className="text-xs text-muted-foreground">إجمالي المبالغ</p>
+        <p className="mt-2 break-words text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+          {missingAmountCount > 0 ? 'غير مكتمل' : <><bdi>{rateFormat.format(totalCents / 100)}</bdi> <span className="text-sm font-medium">ريال</span></>}
+        </p>
+        {missingAmountCount > 0 && <p className="mt-2 text-xs text-muted-foreground">حاضرون لم يتحدد لهم مبلغ: <bdi>{missingAmountCount}</bdi></p>}
+      </CardContent></Card>
+      <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4"><p className="text-xs text-muted-foreground">إجمالي العمال</p><p className="mt-2 text-3xl font-bold tabular-nums">{data.summary.workers}</p></CardContent></Card>
+      <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4"><p className="text-xs text-muted-foreground">المجموعات</p><p className="mt-2 text-3xl font-bold tabular-nums">{data.summary.groups}</p></CardContent></Card>
+    </div>
+  </section>;
 }
 
 function todayInRiyadh() {
@@ -195,11 +225,7 @@ export default function LiveAttendanceReport() {
     {dateIsValid && report.isLoading && <div role="status" className="flex items-center justify-center gap-2 py-16 text-muted-foreground"><Loader2 className="size-5 animate-spin" />جارٍ تحميل المجموعات والحضور…</div>}
 
     {data && <>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4"><p className="text-xs text-muted-foreground">الحاضرون</p><p className="mt-2 text-3xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{data.summary.present}</p></CardContent></Card>
-        <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4"><p className="text-xs text-muted-foreground">إجمالي العمال</p><p className="mt-2 text-3xl font-bold tabular-nums">{data.summary.workers}</p></CardContent></Card>
-        <Card className="col-span-2 gap-0 py-0 shadow-none sm:col-span-1"><CardContent className="p-4"><p className="text-xs text-muted-foreground">المجموعات</p><p className="mt-2 text-3xl font-bold tabular-nums">{data.summary.groups}</p></CardContent></Card>
-      </div>
+      <ReportTotals data={data} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">اضغط على اسم المجموعة لعرض عمالها · وفق مجموعات العمال الحالية</p>
         <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" className="size-4 accent-primary" checked={presentOnly} onChange={event => setPresentOnly(event.target.checked)} />الحاضرون فقط</label>
