@@ -1,7 +1,8 @@
 import { riyadhCalendarBounds } from '../attendance-source-review/validation';
+import { getAdministrativeDayRange } from '../attendance-logic';
 import { LiveAttendanceError, type LiveAttendanceReport, type LiveAttendanceSnapshot, type LiveWorker } from './types';
 
-/** Same calendar dates as the incoming-movements page, always in Asia/Riyadh. */
+/** Validate the selected work date without changing the program's day boundary. */
 export function liveAttendanceDate(value: string): string {
   try {
     if (!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)) throw new Error();
@@ -15,9 +16,9 @@ export function liveAttendanceDate(value: string): string {
 /** Presence is source evidence, independent of movement type and processing outcome. */
 export function buildLiveAttendanceReport(date: string, snapshot: LiveAttendanceSnapshot): LiveAttendanceReport {
   liveAttendanceDate(date);
-  const bounds = riyadhCalendarBounds(date, date);
-  const lower = Date.parse(bounds.lowerUtc!.replace(' ', 'T') + 'Z');
-  const upper = Date.parse(bounds.upperUtcExclusive!.replace(' ', 'T') + 'Z');
+  const bounds = getAdministrativeDayRange(date);
+  const lower = bounds.start.getTime();
+  const upper = bounds.endExclusive.getTime();
   const groups = new Map<number | null, LiveAttendanceReport['groups'][number]>();
   for (const group of snapshot.groups) groups.set(group.id, { ...group, presentCount: 0, workers: [] });
   const workers = new Map<number, LiveWorker>();

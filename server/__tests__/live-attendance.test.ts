@@ -4,6 +4,8 @@ import { createLiveAttendanceProcedures } from '../live-attendance/router';
 import { buildLiveAttendanceReport, liveAttendanceDate } from '../live-attendance/service';
 import { LiveAttendanceError, type LiveAttendanceSnapshot } from '../live-attendance/types';
 
+vi.mock('../db', () => ({ getDb: vi.fn() }));
+
 const date = '2026-12-01';
 function snapshot(): LiveAttendanceSnapshot {
   return {
@@ -37,16 +39,45 @@ describe('daily source-evidence attendance', () => {
     expect(result.groups.find(group => group.id === 5)?.workers.find(worker => worker.id === 4)).toMatchObject({ present: false, movements: [] });
   });
 
-  it('uses Riyadh calendar midnight boundaries and original event time, including microseconds', () => {
+  it('uses the 04:40 Riyadh workday boundary and original event time, including microseconds', () => {
     const state = snapshot();
-    state.movements = [movement('before', 1, 'check_in', 'qr', '2026-11-30T20:59:59.999999Z'),
-      movement('start', 2, 'check_out', 'qr', '2026-11-30T21:00:00.000000Z'),
-      movement('last', 3, 'break_in', 'biometric', '2026-12-01T20:59:59.999999Z'),
-      movement('next', 4, 'check_in', 'qr', '2026-12-01T21:00:00.000000Z')];
+    state.movements = [movement('before', 1, 'check_in', 'qr', '2026-12-01T01:39:59.999999Z'),
+      movement('start', 2, 'check_out', 'qr', '2026-12-01T01:40:00.000000Z'),
+      movement('last', 3, 'break_in', 'biometric', '2026-12-02T01:39:59.999999Z'),
+      movement('next', 4, 'check_in', 'qr', '2026-12-02T01:40:00.000000Z')];
     const result = buildLiveAttendanceReport(date, state);
     expect(result.summary.present).toBe(2);
     expect(result.summary.movements).toBe(2);
     expect(result.groups.flatMap(group => group.workers).filter(worker => worker.present).map(worker => worker.id).sort()).toEqual([2, 3]);
+  });
+
+  it('keeps both overnight workers on December 3 without counting their checkouts on December 4', () => {
+    const state = snapshot();
+    state.movements = [
+      movement('first-in', 1, 'check_in', 'qr', '2026-12-03T13:30:00.000000Z'),
+      movement('first-out', 1, 'check_out', 'qr', '2026-12-03T20:59:00.000000Z'),
+      movement('second-in', 2, 'check_in', 'biometric', '2026-12-03T14:40:00.000000Z'),
+      movement('second-out', 2, 'check_out', 'biometric', '2026-12-03T22:09:00.000000Z'),
+    ];
+    const original = JSON.stringify(state);
+    expect(buildLiveAttendanceReport('2026-12-03', state).summary).toMatchObject({ present: 2, movements: 4 });
+    expect(buildLiveAttendanceReport('2026-12-04', state).summary).toMatchObject({ present: 0, movements: 0 });
+    expect(JSON.stringify(state)).toBe(original);
+  });
+
+  it('respects the historical 05:00 boundary and switches to 04:40 without gaps or overlap', () => {
+    const state = snapshot();
+    state.movements = [
+      movement('before', 1, 'check_in', 'qr', '2026-09-16T01:59:59.999999Z'),
+      movement('start', 2, 'check_out', 'qr', '2026-09-16T02:00:00.000000Z'),
+      movement('last', 3, 'break_in', 'biometric', '2026-09-17T01:39:59.999999Z'),
+      movement('next', 4, 'check_in', 'qr', '2026-09-17T01:40:00.000000Z'),
+    ];
+    const present = (workDate: string) => buildLiveAttendanceReport(workDate, state).groups
+      .flatMap(group => group.workers).filter(worker => worker.present).map(worker => worker.id).sort();
+    expect(present('2026-09-15')).toEqual([1]);
+    expect(present('2026-09-16')).toEqual([2, 3]);
+    expect(present('2026-09-17')).toEqual([4]);
   });
 
   it('keeps unknown and deleted worker references visible as unmatched, without inventing a worker or a group count', () => {

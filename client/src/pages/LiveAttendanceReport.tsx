@@ -95,7 +95,7 @@ export default function LiveAttendanceReport() {
   return <div dir="rtl" className="mx-auto w-full max-w-6xl space-y-5 p-4 md:p-6">
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div><div className="flex items-center gap-2"><Activity className="size-6 text-primary" /><h1 className="text-xl font-bold sm:text-2xl">تقرير الحضور المباشر</h1></div>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">يُحتسب العامل حاضرًا عند تسجيل أي حركة بالبصمة أو QR خلال التاريخ المختار، مرة واحدة مهما تعددت حركاته.</p>
+        <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">يُحتسب العامل حاضرًا عند تسجيل أي حركة بالبصمة أو QR خلال اليوم الوظيفي المختار، مرة واحدة مهما تعددت حركاته.</p>
       </div>
       <Button variant="outline" disabled={!dateIsValid || report.isFetching} onClick={() => void report.refetch()}>
         <RefreshCw className={`size-4 ${report.isFetching ? 'animate-spin' : ''}`} />تحديث
@@ -115,7 +115,7 @@ export default function LiveAttendanceReport() {
         </div></div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground">
-        <span className="flex items-center gap-1.5"><CalendarDays className="size-3.5" />حسب وقت الحركة من منتصف الليل إلى منتصف الليل بتوقيت الرياض</span>
+        <span className="flex items-center gap-1.5"><CalendarDays className="size-3.5" />حسب اليوم الوظيفي المعتمد في البرنامج بتوقيت الرياض</span>
         <span role="status">{report.isFetching ? 'جارٍ تحديث التقرير…' : data ? <>آخر تحديث: <Time value={data.generatedAtUtc} /> · تحديث تلقائي كل 15 ثانية</> : 'تحديث تلقائي كل 15 ثانية'}</span>
       </div>
     </CardContent></Card>

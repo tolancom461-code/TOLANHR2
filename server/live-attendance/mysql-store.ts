@@ -1,7 +1,8 @@
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { createMysqlAttendanceSourceInboxStore } from '../attendance-source-inbox/mysql-store';
 import { normalizeUtc } from '../attendance-source-inbox/validation';
-import { reviewId, riyadhCalendarBounds } from '../attendance-source-review/validation';
+import { reviewId } from '../attendance-source-review/validation';
+import { getAdministrativeDayRange } from '../attendance-logic';
 import { liveAttendanceDate } from './service';
 import { LiveAttendanceError, type LiveAttendanceSnapshot, type LiveAttendanceStore, type ShiftDailyRate } from './types';
 import type { MovementType, SourceSystem } from '../attendance-source-inbox/types';
@@ -55,7 +56,9 @@ export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: str
   return {
     async read(value) {
       const date = liveAttendanceDate(value);
-      const bounds = riyadhCalendarBounds(date, date);
+      const bounds = getAdministrativeDayRange(date);
+      // Source timestamps are true UTC; legacy attendance SQL uses a different codec.
+      const sqlUtc = (value: Date) => value.toISOString().replace('T', ' ').replace('Z', '').padEnd(26, '0');
       let connection: PoolConnection | undefined;
       let transaction = false;
       try {
@@ -81,7 +84,7 @@ export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: str
               ORDER BY g.id`, [date, date])
           : await connection.query<RowDataPacket[]>('SELECT id,name FROM `groups` ORDER BY id');
         const [workers] = await connection.query<RowDataPacket[]>('SELECT id,code,full_name,group_id,status FROM workers ORDER BY id');
-        const [movements] = await connection.execute<RowDataPacket[]>(liveMovementSql(directoryAvailable), [streamId, bounds.lowerUtc, bounds.upperUtcExclusive]);
+        const [movements] = await connection.execute<RowDataPacket[]>(liveMovementSql(directoryAvailable), [streamId, sqlUtc(bounds.start), sqlUtc(bounds.endExclusive)]);
         if (movements.length > MAX_MOVEMENTS) throw new LiveAttendanceError('LIVE_ATTENDANCE_LIMIT_EXCEEDED');
         await connection.commit();
         transaction = false;
