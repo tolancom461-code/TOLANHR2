@@ -48,18 +48,21 @@ function Source({ source }: { source: LiveMovement['source'] }) {
   </span>;
 }
 
-function WorkerRow({ worker }: { worker: LiveWorker }) {
+function WorkerRow({ worker, shiftRate }: { worker: LiveWorker; shiftRate: ShiftDailyRate | null }) {
   const first = worker.movements[0];
   const last = worker.movements[worker.movements.length - 1];
   return <div className="rounded-xl border bg-background p-3 sm:p-4">
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0"><p className="break-words font-medium">{worker.name}</p>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0 flex-1 basis-32"><p className="break-words font-medium">{worker.name}</p>
         <p className="mt-1 text-xs text-muted-foreground"><bdi>{worker.code}</bdi>
           {worker.status !== 'active' && <span> · {worker.status === 'archived' ? 'مؤرشف' : 'غير نشط'}</span>}</p>
       </div>
-      <Badge variant="outline" className={worker.present ? 'shrink-0 border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' : 'shrink-0 text-muted-foreground'}>
-        {worker.present ? 'حضر' : 'لا توجد حركة'}
-      </Badge>
+      <div className="flex shrink-0 items-start gap-3">
+        {worker.present && shiftRate && <ShiftRate rate={shiftRate} />}
+        <Badge variant="outline" className={worker.present ? 'shrink-0 border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' : 'shrink-0 text-muted-foreground'}>
+          {worker.present ? 'حضر' : 'لا توجد حركة'}
+        </Badge>
+      </div>
     </div>
     {first && last && <>
       <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
@@ -148,7 +151,7 @@ export default function LiveAttendanceReport() {
               </span>{group.shiftRate && <ShiftRate rate={group.shiftRate} />}<ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
             </button></CollapsibleTrigger>
             <CollapsibleContent data-live-group-content><div className="grid gap-3 border-t py-4 md:grid-cols-2">
-              {workers.map(worker => <WorkerRow key={worker.id} worker={worker} />)}
+              {workers.map(worker => <WorkerRow key={worker.id} worker={worker} shiftRate={group.shiftRate} />)}
               {workers.length === 0 && <p className="py-5 text-center text-sm text-muted-foreground md:col-span-2">{presentOnly ? 'لا يوجد حاضرون في هذه المجموعة لهذا التاريخ.' : 'لا يوجد عمال منتمون إلى هذه المجموعة.'}</p>}
             </div></CollapsibleContent>
           </Collapsible>;
