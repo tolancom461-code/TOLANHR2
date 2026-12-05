@@ -132,9 +132,6 @@ export default function LiveAttendanceReport() {
         <Card className="gap-0 py-0 shadow-none"><CardContent className="p-4"><p className="text-xs text-muted-foreground">إجمالي العمال</p><p className="mt-2 text-3xl font-bold tabular-nums">{data.summary.workers}</p></CardContent></Card>
         <Card className="col-span-2 gap-0 py-0 shadow-none sm:col-span-1"><CardContent className="p-4"><p className="text-xs text-muted-foreground">المجموعات</p><p className="mt-2 text-3xl font-bold tabular-nums">{data.summary.groups}</p></CardContent></Card>
       </div>
-      {data.summary.unmatchedMovements > 0 && <div role="status" className="flex gap-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
-        <AlertCircle className="mt-1 size-4 shrink-0" /><p>توجد {data.summary.unmatchedMovements} حركة لم يمكن ربطها بعامل موجود، ولم تدخل في عدد الحاضرين.{!data.directoryAvailable && ' روابط البصمة غير متاحة حاليًا.'}</p>
-      </div>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">اضغط على اسم المجموعة لعرض عمالها · وفق مجموعات العمال الحالية</p>
         <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" className="size-4 accent-primary" checked={presentOnly} onChange={event => setPresentOnly(event.target.checked)} />الحاضرون فقط</label>
