@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { 
@@ -21,6 +22,7 @@ import {
   Download,
   Trash2,
   ChevronDown,
+  Check,
   Printer
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -36,6 +38,8 @@ export default function AttendanceLog() {
   // [] يعني "جميع المجموعات" — وإلا فهي قائمة معرّفات المجموعات المختارة
   const [selectedGroupIds, setSelectedGroupIds] = useState<number[]>([]);
   const [isGroupFilterOpen, setIsGroupFilterOpen] = useState(false);
+  const [selectedWorkerId, setSelectedWorkerId] = useState<number | null>(null);
+  const [isWorkerFilterOpen, setIsWorkerFilterOpen] = useState(false);
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toLocaleDateString('en-CA'));
   // ✅ وضع العرض: يوم واحد أو فترة (من-إلى)
   const [dateMode, setDateMode] = useState<'day' | 'range'>('day');
@@ -66,11 +70,11 @@ export default function AttendanceLog() {
   // Reset page when filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [selectedGroupIds, selectedDate]);
+  }, [selectedGroupIds, selectedDate, selectedWorkerId]);
 
   useEffect(() => {
     setExpandedWorkerIds(new Set());
-  }, [rangeStart, rangeEnd, selectedGroupIds, dateMode]);
+  }, [rangeStart, rangeEnd, selectedGroupIds, selectedWorkerId, dateMode]);
   
   // Check if selected date is locked (✅ مرتبط بالمجموعات المختارة بالفلتر)
   const { data: dateLockStatus } = trpc.attendance.checkDateLocked.useQuery(
@@ -85,8 +89,29 @@ export default function AttendanceLog() {
   const utils = trpc.useUtils();
   
   const groups = allGroups;
+  const hasGroupSelection = selectedGroupIds.length > 0;
+  const workerIdFilter = hasGroupSelection ? selectedWorkerId ?? undefined : undefined;
+  const workerOptions = trpc.attendance.workerOptions.useQuery(
+    { groupIds: selectedGroupIds },
+    { enabled: hasGroupSelection },
+  );
+  const selectedWorker = workerOptions.data?.find(worker => worker.id === selectedWorkerId);
+  const changeSelectedGroups = (ids: number[]) => {
+    setSelectedGroupIds(ids);
+    setSelectedWorkerId(null);
+    setIsWorkerFilterOpen(false);
+    setCurrentPage(1);
+  };
+  useEffect(() => {
+    if (workerOptions.data && selectedWorkerId !== null && !workerOptions.data.some(worker => worker.id === selectedWorkerId)) {
+      setSelectedWorkerId(null);
+      setCurrentPage(1);
+    }
+  }, [workerOptions.data, selectedWorkerId]);
+
   const { data: todayLogData, isLoading, refetch } = trpc.attendance.todayLogWithPagination.useQuery({
     groupIds: selectedGroupIds.length > 0 ? selectedGroupIds : undefined,
+    workerId: workerIdFilter,
     date: selectedDate,
     page: currentPage,
     limit: pageSize
@@ -97,6 +122,7 @@ export default function AttendanceLog() {
   const total = todayLogData?.total || 0;
   const { data: stats } = trpc.attendance.stats.useQuery({
     groupIds: selectedGroupIds.length > 0 ? selectedGroupIds : undefined,
+    workerId: workerIdFilter,
     date: selectedDate
   });
 
@@ -106,6 +132,7 @@ export default function AttendanceLog() {
       startDate: rangeStart,
       endDate: rangeEnd,
       groupIds: selectedGroupIds.length > 0 ? selectedGroupIds : undefined,
+      workerId: workerIdFilter,
     },
     { enabled: dateMode === 'range' && !!rangeStart && !!rangeEnd }
   );
@@ -256,6 +283,7 @@ export default function AttendanceLog() {
     try {
       const result = await utils.attendance.todayLogWithPagination.fetch({
         groupIds: selectedGroupIds.length > 0 ? selectedGroupIds : undefined,
+        workerId: workerIdFilter,
         date: selectedDate,
         page: 1,
         limit: 100000,
@@ -862,7 +890,7 @@ export default function AttendanceLog() {
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-56 p-2" align="start">
-              <div className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer" onClick={() => setSelectedGroupIds([])}>
+              <div className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer" onClick={() => changeSelectedGroups([])}>
                 <Checkbox checked={selectedGroupIds.length === 0} />
                 <span className="text-sm font-medium">جميع المجموعات</span>
               </div>
@@ -875,9 +903,7 @@ export default function AttendanceLog() {
                       key={group.id}
                       className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer"
                       onClick={() =>
-                        setSelectedGroupIds((prev) =>
-                          checked ? prev.filter((id) => id !== group.id) : [...prev, group.id]
-                        )
+                        changeSelectedGroups(checked ? selectedGroupIds.filter((id) => id !== group.id) : [...selectedGroupIds, group.id])
                       }
                     >
                       <Checkbox checked={checked} />
@@ -886,6 +912,49 @@ export default function AttendanceLog() {
                   );
                 })}
               </div>
+            </PopoverContent>
+          </Popover>
+          <Popover open={hasGroupSelection && isWorkerFilterOpen} onOpenChange={open => {
+            if (!hasGroupSelection) {
+              if (open) toast.info('يجب اختيار اسم المجموعة أولًا');
+              return;
+            }
+            setIsWorkerFilterOpen(open);
+          }}>
+            <PopoverTrigger asChild>
+              <Button type="button" variant="outline" role="combobox" aria-label="العامل"
+                aria-expanded={hasGroupSelection && isWorkerFilterOpen} aria-disabled={!hasGroupSelection}
+                className={`w-56 justify-between font-normal ${!hasGroupSelection ? 'cursor-not-allowed opacity-50' : ''}`}>
+                <span className="min-w-0 truncate">
+                  {!hasGroupSelection ? 'اختر العامل' : selectedWorker
+                    ? <>{selectedWorker.fullName} (<bdi>{selectedWorker.code}</bdi>)</> : 'جميع عمال المجموعة'}
+                </span>
+                <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-72 p-0" align="start" dir="rtl">
+              <Command filter={(value, search) => value.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) ? 1 : 0}>
+                <CommandInput placeholder="ابحث باسم العامل أو رقمه..." aria-label="بحث العامل بالاسم أو الرقم" />
+                <CommandList>
+                  {workerOptions.isLoading && <p role="status" className="p-3 text-center text-sm text-muted-foreground">جارٍ تحميل أسماء العمال...</p>}
+                  {workerOptions.isError && <p role="alert" className="p-3 text-center text-sm text-destructive">تعذر تحميل أسماء العمال.</p>}
+                  <CommandEmpty>لا يوجد عامل مطابق للبحث.</CommandEmpty>
+                  <CommandGroup>
+                    <CommandItem value="جميع عمال المجموعة" onSelect={() => {
+                      setSelectedWorkerId(null); setCurrentPage(1); setIsWorkerFilterOpen(false);
+                    }}>
+                      <Check className={`h-4 w-4 ${selectedWorkerId === null ? 'opacity-100' : 'opacity-0'}`} />
+                      جميع عمال المجموعة
+                    </CommandItem>
+                    {workerOptions.data?.map(worker => <CommandItem key={worker.id} value={`${worker.fullName} ${worker.code}`} onSelect={() => {
+                      setSelectedWorkerId(worker.id); setCurrentPage(1); setIsWorkerFilterOpen(false);
+                    }}>
+                      <Check className={`h-4 w-4 ${selectedWorkerId === worker.id ? 'opacity-100' : 'opacity-0'}`} />
+                      <span className="min-w-0 break-words">{worker.fullName} (<bdi>{worker.code}</bdi>)</span>
+                    </CommandItem>)}
+                  </CommandGroup>
+                </CommandList>
+              </Command>
             </PopoverContent>
           </Popover>
           <Button variant="outline" onClick={() => (dateMode === 'day' ? refetch() : refetchPeriod())}>
@@ -897,7 +966,8 @@ export default function AttendanceLog() {
                 variant="default" 
                 onClick={() => exportMutation.mutate({ 
                   date: selectedDate, 
-                  groupIds: selectedGroupIds.length > 0 ? selectedGroupIds : undefined
+                  groupIds: selectedGroupIds.length > 0 ? selectedGroupIds : undefined,
+                  workerId: workerIdFilter,
                 })}
                 disabled={exportMutation.isPending || !todayLog?.length}
               >
@@ -920,7 +990,8 @@ export default function AttendanceLog() {
                 onClick={() => exportPeriodMutation.mutate({
                   startDate: rangeStart,
                   endDate: rangeEnd,
-                  groupIds: selectedGroupIds.length > 0 ? selectedGroupIds : undefined
+                  groupIds: selectedGroupIds.length > 0 ? selectedGroupIds : undefined,
+                  workerId: workerIdFilter,
                 })}
                 disabled={exportPeriodMutation.isPending || !periodWorkers.length}
               >

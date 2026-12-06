@@ -259,8 +259,18 @@ export async function getWorkerByManualCode(code: string) {
   return worker || null;
 }
 
+export async function getAttendanceWorkerOptions(groupIds: number[]) {
+  if (groupIds.length === 0) return [];
+  const db = await getDb();
+  if (!db) return [];
+  return db.select({ id: workers.id, fullName: workers.fullName, code: workers.code, groupId: workers.groupId })
+    .from(workers)
+    .where(inArray(workers.groupId, groupIds))
+    .orderBy(workers.fullName, workers.code);
+}
+
 // New paginated version
-export async function getTodayAttendanceWithPagination(groupId?: number | number[], dateStr?: string, page: number = 1, limit: number = 20) {
+export async function getTodayAttendanceWithPagination(groupId?: number | number[], dateStr?: string, page: number = 1, limit: number = 20, workerId?: number) {
   const db = await getDb();
   if (!db) return { data: [], total: 0, totalPages: 0 };
 
@@ -286,6 +296,7 @@ export async function getTodayAttendanceWithPagination(groupId?: number | number
   } else if (groupIds.length > 1) {
     whereConditions.push(inArray(workers.groupId, groupIds));
   }
+  if (workerId !== undefined) whereConditions.push(eq(attendanceEvents.workerId, workerId));
   
   // Get all events for expanded range
   const events = await db
@@ -375,7 +386,7 @@ workerMap.set(wId, {
   return { data, total, totalPages };
 }
 // Keep old function for backward compatibility
-export async function getTodayAttendance(groupId?: number | number[], dateStr?: string) {
+export async function getTodayAttendance(groupId?: number | number[], dateStr?: string, workerId?: number) {
   const db = await getDb();
   if (!db) return [];
   const { attendanceEvents, workers } = await import('../../drizzle/schema');
@@ -402,7 +413,8 @@ export async function getTodayAttendance(groupId?: number | number[], dateStr?: 
     .innerJoin(workers, eq(attendanceEvents.workerId, workers.id))
     .where(and(
       gte(attendanceEvents.eventTime, startOfDay),
-      lt(attendanceEvents.eventTime, endOfSearch)
+      lt(attendanceEvents.eventTime, endOfSearch),
+      workerId !== undefined ? eq(attendanceEvents.workerId, workerId) : undefined
     ))
     .orderBy(attendanceEvents.workerId, attendanceEvents.eventTime);
   
@@ -642,7 +654,7 @@ export async function upsertWorkDay(workDate: string, dayType: 'normal' | 'holid
   return { success: true };
 }
 
-export async function getAttendanceStats(startDate: Date, endDate: Date, groupId?: number | number[]) {
+export async function getAttendanceStats(startDate: Date, endDate: Date, groupId?: number | number[], workerId?: number) {
   const db = await getDb();
   if (!db) return { totalWorkers: 0, presentToday: 0, absentToday: 0, lateToday: 0 };
 
@@ -651,7 +663,10 @@ export async function getAttendanceStats(startDate: Date, endDate: Date, groupId
   const groupIds = Array.isArray(groupId) ? groupId : (groupId ? [groupId] : []);
   
   // Get all active workers
-  let allWorkers = await db.select().from(workers).where(eq(workers.status, 'active'));
+  let allWorkers = await db.select().from(workers).where(and(
+    eq(workers.status, 'active'),
+    workerId !== undefined ? eq(workers.id, workerId) : undefined
+  ));
   if (groupIds.length > 0) {
     allWorkers = allWorkers.filter(w => groupIds.includes(w.groupId));
   }
@@ -691,7 +706,8 @@ export async function getAttendanceStats(startDate: Date, endDate: Date, groupId
 export async function getAttendancePeriodLog(
   startDate: string,
   endDate: string,
-  groupId?: number | number[]
+  groupId?: number | number[],
+  workerId?: number
 ) {
   const db = await getDb();
   if (!db) return { workers: [] };
@@ -706,7 +722,10 @@ export async function getAttendancePeriodLog(
   const groupIds = Array.isArray(groupId) ? groupId : (groupId ? [groupId] : []);
 
   // العمال المطابقين للفلتر (نشطين فقط)
-  let workerRows = await db.select().from(workers).where(eq(workers.status, 'active'));
+  let workerRows = await db.select().from(workers).where(and(
+    eq(workers.status, 'active'),
+    workerId !== undefined ? eq(workers.id, workerId) : undefined
+  ));
   if (groupIds.length > 0) {
     workerRows = workerRows.filter((w) => groupIds.includes(w.groupId as number));
   }

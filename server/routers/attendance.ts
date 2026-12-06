@@ -617,18 +617,24 @@ addFullSession: protectedProcedure
         return { ...result, worker };
       }),
     
+    workerOptions: protectedProcedure
+      .use(requirePermissionFlag('canViewAttendanceLog'))
+      .input(z.object({ groupIds: z.array(z.number().int().positive()).min(1) }))
+      .query(async ({ input }) => db.getAttendanceWorkerOptions(input.groupIds)),
+
     // Get today's attendance log (paginated)
     todayLogWithPagination: protectedProcedure
       .input(z.object({ 
         groupId: z.number().optional(),
         groupIds: z.array(z.number()).optional(),
+        workerId: z.number().int().positive().optional(),
         date: z.string().optional(), // Format: YYYY-MM-DD
         page: z.number().default(1),
         limit: z.number().default(20)
       }))
       .query(async ({ input }) => {
         const groupFilter = input.groupIds && input.groupIds.length > 0 ? input.groupIds : input.groupId;
-        return await db.getTodayAttendanceWithPagination(groupFilter, input.date, input.page, input.limit);
+        return await db.getTodayAttendanceWithPagination(groupFilter, input.date, input.page, input.limit, input.workerId);
       }),
 
     // ✅ سجل الحضور لفترة (من تاريخ - إلى تاريخ): ملخص لكل عامل + تفصيل يومي (للتوسيع)
@@ -638,10 +644,11 @@ addFullSession: protectedProcedure
         endDate: z.string(),   // YYYY-MM-DD
         groupId: z.number().optional(),
         groupIds: z.array(z.number()).optional(),
+        workerId: z.number().int().positive().optional(),
       }))
       .query(async ({ input }) => {
         const groupFilter = input.groupIds && input.groupIds.length > 0 ? input.groupIds : input.groupId;
-        return await db.getAttendancePeriodLog(input.startDate, input.endDate, groupFilter);
+        return await db.getAttendancePeriodLog(input.startDate, input.endDate, groupFilter, input.workerId);
       }),
     
     // Get today's attendance log (old version - kept for backward compatibility)
@@ -719,6 +726,7 @@ addFullSession: protectedProcedure
       .input(z.object({ 
         groupId: z.number().optional(),
         groupIds: z.array(z.number()).optional(),
+        workerId: z.number().int().positive().optional(),
         date: z.string().optional() // Format: YYYY-MM-DD
       }))
       .query(async ({ input }) => {
@@ -744,7 +752,7 @@ addFullSession: protectedProcedure
         const tomorrow = new Date(targetDate);
         tomorrow.setDate(tomorrow.getDate() + 1);
         const groupFilter = input.groupIds && input.groupIds.length > 0 ? input.groupIds : input.groupId;
-        return await db.getAttendanceStats(targetDate, tomorrow, groupFilter);
+        return await db.getAttendanceStats(targetDate, tomorrow, groupFilter, input.workerId);
       }),
     
     // Bulk update attendance times
@@ -942,6 +950,7 @@ addFullSession: protectedProcedure
         date: z.string(),
         groupId: z.number().optional(),
         groupIds: z.array(z.number()).optional(),
+        workerId: z.number().int().positive().optional(),
       }))
       .mutation(async ({ input }) => {
         const { generateAttendanceLogExcel } = await import('../excel-export');
@@ -951,7 +960,8 @@ addFullSession: protectedProcedure
         // Get attendance log data
         const records = await db.getTodayAttendance(
           groupFilter,
-          input.date
+          input.date,
+          input.workerId
         );
         
         // Get group name(s) if a filter is provided (for the report subtitle)
@@ -991,13 +1001,14 @@ addFullSession: protectedProcedure
         endDate: z.string(),
         groupId: z.number().optional(),
         groupIds: z.array(z.number()).optional(),
+        workerId: z.number().int().positive().optional(),
       }))
       .mutation(async ({ input }) => {
         const { generatePeriodAttendanceExcel } = await import('../excel-export');
 
         const groupFilter = input.groupIds && input.groupIds.length > 0 ? input.groupIds : input.groupId;
 
-        const periodData = await db.getAttendancePeriodLog(input.startDate, input.endDate, groupFilter);
+        const periodData = await db.getAttendancePeriodLog(input.startDate, input.endDate, groupFilter, input.workerId);
 
         let groupName = null;
         if (input.groupIds && input.groupIds.length > 0) {
