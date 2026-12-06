@@ -41,6 +41,7 @@ import {
   Clock,
   PhoneCall,
   AlertTriangle,
+  Search,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { transliterateName } from '@/utils/transliterate';
@@ -100,6 +101,7 @@ export default function Operations() {
   const [restaurantsClosingTime, setRestaurantsClosingTime] = useState('');
   const [quickDialogOpen, setQuickDialogOpen] = useState(false);
   const [quickSelectedSiteId, setQuickSelectedSiteId] = useState('');
+  const [quickSiteSearch, setQuickSiteSearch] = useState('');
   const [quickProcessedWorkerIds, setQuickProcessedWorkerIds] = useState<number[]>([]);
   const [quickCompletedVisible, setQuickCompletedVisible] = useState(false);
   const quickCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -310,6 +312,14 @@ export default function Operations() {
         .sort((a: any, b: any) => String(a.name).localeCompare(String(b.name), language === 'ar' ? 'ar' : 'en')),
     [sitesList, costCenterId, language]
   );
+
+  const quickFilteredSites = useMemo(() => {
+    const query = quickSiteSearch.trim().toLocaleLowerCase();
+    return sourceSites.filter((site: any) =>
+      [String(site.name || ''), displayName(String(site.name || ''))]
+        .some(name => name.toLocaleLowerCase().includes(query))
+    );
+  }, [sourceSites, quickSiteSearch, language]);
 
   const renderSiteOptions = (sites: any[]) => {
     const grouped = new Map<string, any[]>();
@@ -589,6 +599,7 @@ export default function Operations() {
   const resetQuickDialogState = () => {
     clearQuickCloseTimer();
     setQuickSelectedSiteId('');
+    setQuickSiteSearch('');
     setQuickProcessedWorkerIds([]);
     setQuickCompletedVisible(false);
   };
@@ -642,6 +653,7 @@ export default function Operations() {
 
       setQuickProcessedWorkerIds((current) => [...current, workerId]);
       setQuickSelectedSiteId('');
+      setQuickSiteSearch('');
 
       if (remainingAfterSave === 0) {
         setQuickCompletedVisible(true);
@@ -1453,14 +1465,29 @@ export default function Operations() {
                   </div>
 
                   <div className="space-y-3">
-                    <Label className="text-base font-semibold">{t.staffingPage.quickChooseSite}</Label>
+                    <Label htmlFor="quick-site-search" className="text-base font-semibold">{t.staffingPage.quickChooseSite}</Label>
+                    <div className="relative">
+                      <Search className="absolute start-3 top-3 h-4 w-4 text-muted-foreground pointer-events-none" />
+                      <Input id="quick-site-search" className="ps-9"
+                        placeholder={t.restaurantsPage.searchSitePlaceholder}
+                        aria-label={t.restaurantsPage.searchSitePlaceholder}
+                        value={quickSiteSearch} disabled={quickAssignmentBusy}
+                        onChange={event => {
+                          setQuickSiteSearch(event.target.value);
+                          setQuickSelectedSiteId('');
+                        }} />
+                    </div>
                     {!sourceSites.length ? (
                       <div className="rounded-lg border border-dashed p-5 text-center text-sm text-muted-foreground">
                         {t.staffingPage.quickNoSites}
                       </div>
+                    ) : !quickFilteredSites.length ? (
+                      <p role="status" className="rounded-lg border border-dashed p-5 text-center text-sm text-muted-foreground">
+                        {t.restaurantsPage.noMatchingSites}
+                      </p>
                     ) : (
                       <div className="grid grid-cols-2 gap-2">
-                        {sourceSites.map((site: any) => {
+                        {quickFilteredSites.map((site: any) => {
                           const selected = quickSelectedSiteId === String(site.id);
                           return (
                             <Button
